@@ -1,0 +1,11 @@
+{
+ "output": {
+  "pass": true,
+  "mode": "nothing-changed",
+  "standsFor": "security-3.json",
+  "note": "units-final.json is empty",
+  "reasons": []
+ },
+ "exitCode": 0,
+ "at": "2026-11-25T10:00:00Z"
+}

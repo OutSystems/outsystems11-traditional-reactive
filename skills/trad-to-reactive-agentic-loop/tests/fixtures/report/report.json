@@ -1,0 +1,563 @@
+{
+ "verdict": "complete-with-notes",
+ "module": "OrderDesk",
+ "reactive": "OrderDesk_Reactive",
+ "date": "2026-11-25",
+ "published": "OrderDesk_Reactive published, 0 errors, 2 warnings",
+ "merges": "3 of 5",
+ "securityChecks": [
+  "no Session.* / L2-L3 data client-side",
+  "no whole-entity over-fetch",
+  "server-side role gates kept",
+  "GetUserId() scoping kept",
+  "CSP unchanged"
+ ],
+ "verified": [
+  {
+   "title": "Publish and compile",
+   "level": "runtime",
+   "big": "0 errors",
+   "detail": "Published after merge 3. 2 warnings left: unused local variable in Reports, deprecated OutSystems UI icon class in Header.",
+   "evidence": "Validation errors 41 on the converter's output, 0 after the last merge."
+  },
+  {
+   "title": "Runtime test",
+   "level": "runtime",
+   "big": "14 of 16 screens",
+   "detail": "Every screen opened once, then the changed ones again. 31 behaviors passed, 0 failed. Sensitive-key probe on every response: clean.",
+   "evidence": "2 screens blocked (Reports: ToBeFixed chart; CustomerSearch popup needs a customer record, see Needs attention)."
+  },
+  {
+   "title": "Visual parity with Traditional",
+   "level": "runtime",
+   "big": "12 matched",
+   "detail": "Paired captures of the Traditional and Reactive screens. 2 differences fixed (Header spacing, OrderList column width), 1 left (Header menu icon size).",
+   "evidence": "Captured at 1280 px. Phone width was not captured."
+  },
+  {
+   "title": "Data exposure",
+   "level": "static",
+   "big": "No over-fetch",
+   "detail": "getDataExposure before and after: OrderDetail no longer sends the whole User entity (Password, Email) to the browser.",
+   "evidence": "Verified statically on the model; the runtime probe confirmed the response has no sensitive key."
+  }
+ ],
+ "units": [
+  {
+   "kind": "Screen",
+   "name": "Login",
+   "flow": "Common",
+   "status": "fixed",
+   "summary": "Login form kept; the password no longer travels through a client variable.",
+   "verified": [
+    {
+     "level": "runtime",
+     "text": "Signed in with the test account; wrong password shows the same message as Traditional"
+    },
+    {
+     "level": "audit",
+     "text": "Security audit: clean"
+    }
+   ],
+   "changes": [
+    {
+     "type": "fixed",
+     "title": "Password held in a client variable",
+     "found": "Security analyst",
+     "before": "SetClientVariable(PendingPassword, Password.Value)",
+     "after": "Login server action called with Password.Value; nothing stored",
+     "note": "L3 data (passwords) must never reach browser storage."
+    },
+    {
+     "type": "changed",
+     "title": "Default button",
+     "found": "UI analyst",
+     "before": "Input Password, Enter submits Login",
+     "after": "Form with the Login button as default; Enter submits",
+     "note": ""
+    }
+   ]
+  },
+  {
+   "kind": "Screen",
+   "name": "OrderList",
+   "flow": "Orders",
+   "status": "fixed",
+   "summary": "Table, pager and sort rebuilt as a Reactive list. One paging defect and one over-fetch fixed.",
+   "verified": [
+    {
+     "level": "runtime",
+     "text": "Opened with 12 rows; page 2 and sort by Date work; filter by status matches Traditional"
+    },
+    {
+     "level": "runtime",
+     "text": "Visual parity: matched after the column-width fix"
+    },
+    {
+     "level": "audit",
+     "text": "Security audit: clean"
+    }
+   ],
+   "changes": [
+    {
+     "type": "changed",
+     "title": "Pagination",
+     "found": "converter",
+     "before": "Table Records + Pager (StartIndex)",
+     "after": "List_Pagination bound to local variable StartIndex, MaxRecords = 20",
+     "note": ""
+    },
+    {
+     "type": "fixed",
+     "title": "Pager showed 0 after a filter",
+     "found": "Runtime tester",
+     "before": "StartIndex kept at 40 after the filter changed",
+     "after": "OnChange of the filter resets StartIndex to 0 and refreshes GetOrders",
+     "note": "Traditional reset the page on every postback."
+    },
+    {
+     "type": "fixed",
+     "title": "Aggregate GetOrders fetched the whole Customer",
+     "found": "Security analyst",
+     "before": "GetOrders -> Order, Customer (all attributes)",
+     "after": "GetOrders -> Order, Customer.Name only; Customer.Email dropped",
+     "note": "The grid never showed the email."
+    },
+    {
+     "type": "added",
+     "title": "Empty state",
+     "found": "UI analyst",
+     "before": null,
+     "after": "BlankSlate shown when GetOrders returns no rows",
+     "note": "Traditional showed an empty table."
+    }
+   ]
+  },
+  {
+   "kind": "Screen",
+   "name": "OrderDetail",
+   "flow": "Orders",
+   "status": "fixed",
+   "summary": "Detail form converted; the whole User entity was being sent to the browser and is now narrowed.",
+   "verified": [
+    {
+     "level": "runtime",
+     "text": "Opened an existing order, edited the note, saved, reopened: value kept"
+    },
+    {
+     "level": "audit",
+     "text": "Security audit: the User over-fetch is closed"
+    },
+    {
+     "level": "static",
+     "text": "getDataExposure: no User.Password in the screen data"
+    }
+   ],
+   "changes": [
+    {
+     "type": "fixed",
+     "title": "GetUser returned the whole User entity",
+     "found": "Security analyst",
+     "before": "GetUser -> User (all attributes, including Password)",
+     "after": "GetUser -> User.Id, User.Name",
+     "note": "Hard blocker class: L3 data reaching the browser."
+    },
+    {
+     "type": "changed",
+     "title": "Role check",
+     "found": "converter",
+     "before": "Page role: Clerk or Manager",
+     "after": "Same roles on the screen, plus the check inside UpdateOrder on the server",
+     "note": "Server-side gate kept as in Traditional."
+    },
+    {
+     "type": "removed",
+     "title": "Dead J2EE branch in OnInitialize",
+     "found": "Logic analyst",
+     "before": "If IsLegacyMode then Redirect(OrderPrint)",
+     "after": null,
+     "note": "OrderPrint no longer exists; nothing referenced the branch."
+    }
+   ]
+  },
+  {
+   "kind": "Screen",
+   "name": "CustomerSearch",
+   "flow": "Customers",
+   "status": "attention",
+   "summary": "Converted and published. The customer popup was checked statically only.",
+   "verified": [
+    {
+     "level": "runtime",
+     "text": "Search by name returns the same rows as Traditional"
+    },
+    {
+     "level": "none",
+     "text": "Popup with the customer card was not opened: the test environment has no customer with orders"
+    }
+   ],
+   "changes": [
+    {
+     "type": "changed",
+     "title": "Popup",
+     "found": "converter",
+     "before": "Popup_Editor Web Block with OnNotify",
+     "after": "Popup widget with Customer as input and OnClose handler",
+     "note": ""
+    }
+   ]
+  },
+  {
+   "kind": "Screen",
+   "name": "Reports",
+   "flow": "Reports",
+   "status": "attention",
+   "summary": "The charts were not converted: OutSystemsCharts in this environment lacks the expected elements. The screen opens, the charts are mocks.",
+   "verified": [
+    {
+     "level": "runtime",
+     "text": "Screen opens; the table part matches Traditional"
+    },
+    {
+     "level": "none",
+     "text": "Charts not testable: replaced by ToBeFixed mock blocks"
+    }
+   ],
+   "changes": [
+    {
+     "type": "changed",
+     "title": "AreaChart, PieChart",
+     "found": "converter",
+     "before": "OutSystemsChartsWeb.AreaChart, PieChart",
+     "after": "Mock blocks in the ToBeFixed flow, each with a Preparation reminder",
+     "note": "Republish OutSystemsCharts in this environment, then convert again or rebuild the charts by hand."
+    }
+   ]
+  },
+  {
+   "kind": "Block",
+   "name": "Header",
+   "flow": "Common",
+   "status": "partial",
+   "summary": "Header converted to the OutSystems UI header. The menu icon is still larger than in Traditional.",
+   "verified": [
+    {
+     "level": "runtime",
+     "text": "Opened on every screen; user menu and logout work"
+    },
+    {
+     "level": "runtime",
+     "text": "Visual parity: 1 difference left (menu icon 24 px against 20 px)"
+    }
+   ],
+   "changes": [
+    {
+     "type": "changed",
+     "title": "Layout",
+     "found": "converter",
+     "before": "Web Block with float layout",
+     "after": "Header block from OutSystems UI",
+     "note": ""
+    },
+    {
+     "type": "fixed",
+     "title": "Spacing under the logo",
+     "found": "UI-fidelity analyst",
+     "before": "padding-top: 0",
+     "after": "padding-top: var(--space-s)",
+     "note": ""
+    }
+   ]
+  },
+  {
+   "kind": "Block",
+   "name": "OrderCard",
+   "flow": "Orders",
+   "status": "ok",
+   "summary": "Converted with no changes needed.",
+   "verified": [
+    {
+     "level": "runtime",
+     "text": "Rendered in OrderList with the same content"
+    },
+    {
+     "level": "audit",
+     "text": "Security audit: clean"
+    }
+   ],
+   "changes": []
+  },
+  {
+   "kind": "Server action",
+   "name": "CreateOrder",
+   "flow": "Orders",
+   "status": "fixed",
+   "summary": "Creates the order as before; the user is now taken from GetUserId(), not from the screen input.",
+   "verified": [
+    {
+     "level": "runtime",
+     "text": "Created an order from OrderDetail; it appears in OrderList"
+    },
+    {
+     "level": "audit",
+     "text": "Security audit: GetUserId() scoping kept"
+    }
+   ],
+   "changes": [
+    {
+     "type": "fixed",
+     "title": "Owner taken from an input parameter",
+     "found": "Security analyst",
+     "before": "Order.OwnerId = OwnerId (input of the action)",
+     "after": "Order.OwnerId = GetUserId()",
+     "note": "Traditional derived it on the server; the conversion had exposed it as an input."
+    }
+   ]
+  },
+  {
+   "kind": "Server action",
+   "name": "CancelOrder",
+   "flow": "Orders",
+   "status": "ok",
+   "summary": "Converted with no changes needed.",
+   "verified": [
+    {
+     "level": "audit",
+     "text": "Security audit: role gate kept (Manager)"
+    },
+    {
+     "level": "none",
+     "text": "Not run: cancelling would delete tester data the app cannot restore"
+    }
+   ],
+   "changes": []
+  },
+  {
+   "kind": "Client action",
+   "name": "FilterOrders",
+   "flow": "Orders",
+   "status": "fixed",
+   "summary": "Rewired to reset the page.",
+   "verified": [
+    {
+     "level": "runtime",
+     "text": "Used by the status filter of OrderList"
+    }
+   ],
+   "changes": [
+    {
+     "type": "changed",
+     "title": "Resets StartIndex",
+     "found": "Runtime tester",
+     "before": "Refresh GetOrders",
+     "after": "StartIndex = 0, then refresh GetOrders",
+     "note": ""
+    }
+   ]
+  },
+  {
+   "kind": "Entity",
+   "name": "OrderStatus",
+   "flow": "",
+   "status": "fixed",
+   "summary": "Static entity. The generated getter used the wrong identifier.",
+   "verified": [
+    {
+     "level": "runtime",
+     "text": "Status colors on OrderList match Traditional"
+    },
+    {
+     "level": "static",
+     "text": "Validation: no errors"
+    }
+   ],
+   "changes": [
+    {
+     "type": "fixed",
+     "title": "GetOrderStatus compared Id instead of the identifier",
+     "found": "Validation",
+     "before": "List.Current.Id = Id",
+     "after": "List.Current.Code = Id",
+     "note": "The identifier attribute of this entity is Code."
+    }
+   ]
+  },
+  {
+   "kind": "Entity",
+   "name": "Order",
+   "flow": "",
+   "status": "ok",
+   "summary": "No change.",
+   "verified": [
+    {
+     "level": "static",
+     "text": "Same attributes and indexes as Traditional"
+    }
+   ],
+   "changes": []
+  },
+  {
+   "kind": "Structure",
+   "name": "OrderFilter",
+   "flow": "",
+   "status": "ok",
+   "summary": "No change.",
+   "verified": [
+    {
+     "level": "static",
+     "text": "Same attributes as Traditional"
+    }
+   ],
+   "changes": []
+  },
+  {
+   "kind": "Role",
+   "name": "Manager",
+   "flow": "",
+   "status": "ok",
+   "summary": "No change. No role was added.",
+   "verified": [
+    {
+     "level": "audit",
+     "text": "Same screens and actions as in Traditional"
+    }
+   ],
+   "changes": []
+  },
+  {
+   "kind": "Theme",
+   "name": "OrderDesk_Reactive",
+   "flow": "",
+   "status": "fixed",
+   "summary": "Style sheet carried over; two absolute image URLs repointed.",
+   "verified": [
+    {
+     "level": "runtime",
+     "text": "Logo and background image load on Login"
+    }
+   ],
+   "changes": [
+    {
+     "type": "fixed",
+     "title": "Unresolved asset in the style sheet",
+     "found": "Publish",
+     "before": "background: url(/OrderDesk/img/login-bg.png)",
+     "after": "background: url(img/OrderDesk.login-bg.png)",
+     "note": "The image is now referenced through the module, so it is tracked."
+    }
+   ]
+  }
+ ],
+ "attention": [
+  {
+   "sev": "high",
+   "title": "Reports charts are mocks",
+   "unit": "Reports",
+   "why": "OutSystemsCharts in this environment is out of date, so the chart blocks could not be bound.",
+   "do": "Republish OutSystemsCharts, convert again or rebuild the two charts. The mocks are in the ToBeFixed flow."
+  },
+  {
+   "sev": "high",
+   "title": "CancelOrder was not run",
+   "unit": "CancelOrder",
+   "why": "Running it would remove data the test cannot restore. Only its role gate and logic were read.",
+   "do": "Cancel one order by hand and compare with Traditional."
+  },
+  {
+   "sev": "med",
+   "title": "Customer popup not opened",
+   "unit": "CustomerSearch",
+   "why": "No customer with orders exists in the test environment, so the popup content was not rendered.",
+   "do": "Open a customer with orders; check the card and the close handler."
+  },
+  {
+   "sev": "med",
+   "title": "Inherited from the Traditional design",
+   "unit": "OrderList",
+   "why": "Any Clerk can see every order, not only their own. Traditional behaved the same, so nothing was changed.",
+   "do": "Decide whether Clerks should be scoped to their own orders."
+  },
+  {
+   "sev": "low",
+   "title": "Phone and tablet widths not captured",
+   "unit": "Header",
+   "why": "Visual parity was captured at 1280 px only. One difference is left: Header menu icon size.",
+   "do": "Check the screens on a phone-width window."
+  }
+ ],
+ "inherited": [
+  {
+   "unit": "OrderList",
+   "what": "Any Clerk can see every order. Traditional behaved the same.",
+   "recommendation": "Decide whether Clerks should be scoped to their own orders."
+  }
+ ],
+ "notTested": [
+  "Email templates (OrderConfirmation): rendered statically only, nothing was sent",
+  "Timers (ExpireDraftOrders): not triggered",
+  "Phone and tablet layouts"
+ ],
+ "unused": [
+  {
+   "name": "LegacyExport",
+   "kind": "Server action",
+   "why": "Nothing calls it any more; kept, no unit was deleted"
+  },
+  {
+   "name": "OrderPrint_Old",
+   "kind": "Screen",
+   "why": "Superseded by OrderDetail, kept and marked superseded in its description"
+  }
+ ],
+ "deleted": "No unit was deleted.",
+ "testData": [
+  "Order RT-1042 (created by the tester, could not be deleted)",
+  "Order RT-1043 (same)"
+ ],
+ "decisions": [
+  "target: as connected in Service Studio (not verified by the skill)",
+  "runtime test mode: own (only data the tester creates)",
+  "second conversion not run: OrderDesk_Reactive was already open",
+  "estimate for the Reports rebuild was large: proceeded"
+ ],
+ "audits": [
+  {
+   "call": "merge 1",
+   "scope": "9 units",
+   "time": "6 min"
+  },
+  {
+   "call": "merge 2",
+   "scope": "4 units + 1 wide apply",
+   "time": "3 min"
+  },
+  {
+   "call": "merge 3",
+   "scope": "2 units",
+   "time": "1 min"
+  }
+ ],
+ "wideApplies": [
+  {
+   "apply": 4,
+   "reason": "its lambda built the OrderDetail data and could not be scoped by name"
+  }
+ ],
+ "lookup": "getReferrers 9 of 9, getDataExposure once per iteration (3)",
+ "blockers": [
+  {
+   "what": "unresolved login image in the style sheet",
+   "source": "the Reactive module's own image"
+  }
+ ],
+ "completeness": "stand-ins wired, dependencies supplied, sweep clean",
+ "fastpath": [
+  "apply 5: css-only, whitelist rule 2"
+ ],
+ "runRecord": {
+  "target": "as connected in Service Studio",
+  "baseline": ".t2r-run/baseline/",
+  "producersRemoved": "none",
+  "merges": "3 of 5"
+ }
+}

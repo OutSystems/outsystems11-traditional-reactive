@@ -1,0 +1,5 @@
+{
+  "name": "trad-to-reactive",
+  "version": "0.1.0",
+  "description": "Completes, merges, publishes and runtime-tests an OutSystems module that Convert to Reactive produced: one skill (trad-to-reactive-agentic-loop), four read-only analyst agents and a runtime tester, with a hook-checked merge gate."
+}

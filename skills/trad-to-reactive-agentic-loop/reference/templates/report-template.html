@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{TITLE}}</title>
+<!-- Template of the section 9 report. scripts/render_report.py fills the {{...}} and t2r slots; nothing else in this file is
+     generated. Edit the look here, never in the script. Every value the script inserts is HTML-escaped. -->
+<style>
+:root{color-scheme:light;--bg:#f5f6f8;--surface:#fff;--surface2:#eff1f4;--text:#1a2230;--muted:#5a6578;--line:#dce0e7;
+--accent:#2457d6;--accent-soft:#e7eefc;--ok:#157347;--ok-soft:#e2f4ea;--warn:#8a5a00;--warn-soft:#fff1c9;--bad:#b3261e;--bad-soft:#fde7e5;
+--add:#e5f5ea;--add-bar:#2da44e;--del:#fdeceb;--del-bar:#d1453b;--chg:#fff4d1;--chg-bar:#d9a400}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#11151b;--surface:#1a2029;--surface2:#222a35;--text:#e6eaf0;--muted:#9aa5b6;--line:#2e3846;
+--accent:#7da4ff;--accent-soft:#1f2c4a;--ok:#5fd394;--ok-soft:#173326;--warn:#f0c14b;--warn-soft:#3a2f10;--bad:#ff8a80;--bad-soft:#401b19;
+--add:#15301f;--add-bar:#3fb560;--del:#3a1c1a;--del-bar:#e0594e;--chg:#352b10;--chg-bar:#d9a400}}
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--serif:Georgia,"Iowan Old Style","Times New Roman",serif}
+h1,h2,h3,h4,p,ul,ol{margin:0}ul,ol{padding:0;list-style:none}a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+button{font:inherit;color:inherit;cursor:pointer}code,pre{font-family:ui-monospace,"Cascadia Code",Consolas,monospace}
+.badge{display:inline-block;padding:1px 9px;border-radius:99px;font-size:12px;font-weight:600;white-space:nowrap}
+.badge.ok{background:var(--surface2);color:var(--muted)}.badge.fixed{background:var(--ok-soft);color:var(--ok)}
+.badge.partial{background:var(--warn-soft);color:var(--warn)}.badge.attention{background:var(--bad-soft);color:var(--bad)}
+.tchip{display:inline-block;padding:0 8px;border-radius:5px;font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:.03em}
+.tchip.added{background:var(--add);color:var(--ok);box-shadow:inset 0 0 0 1px var(--add-bar)}
+.tchip.changed{background:var(--chg);color:var(--warn);box-shadow:inset 0 0 0 1px var(--chg-bar)}
+.tchip.removed{background:var(--del);color:var(--bad);box-shadow:inset 0 0 0 1px var(--del-bar)}
+.tchip.fixed{background:var(--accent-soft);color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.lvl{display:flex;gap:8px;align-items:flex-start}
+.lvl::before{flex:none;width:18px;height:18px;border-radius:50%;display:grid;place-items:center;font-size:11px;font-weight:700;margin-top:1px}
+.lvl.runtime::before{content:"\2713";background:var(--ok-soft);color:var(--ok)}
+.lvl.audit::before{content:"\25C6";background:var(--accent-soft);color:var(--accent)}
+.lvl.static::before{content:"\25CB";background:var(--surface2);color:var(--muted)}
+.lvl.none::before{content:"!";background:var(--bad-soft);color:var(--bad)}
+.diff{border:1px solid var(--line);border-radius:6px;overflow:hidden;background:var(--surface)}
+.ln{display:grid;grid-template-columns:22px 1fr;padding:3px 10px 3px 0;font:12.5px/1.5 ui-monospace,"Cascadia Code",Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.ln span{text-align:center;opacity:.7}.ln.del{background:var(--del);box-shadow:inset 3px 0 var(--del-bar)}.ln.add{background:var(--add);box-shadow:inset 3px 0 var(--add-bar)}
+.found{font-size:12px;color:var(--muted)}.note,.mut{color:var(--muted)}.note{font-size:13px}
+.sev{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}.sev.high{background:var(--bad)}.sev.med{background:var(--chg-bar)}.sev.low{background:var(--muted)}
+table{border-collapse:collapse;width:100%}td,th{padding:5px 10px;border-bottom:1px solid var(--line);text-align:left;font-size:13px}th{color:var(--muted);font-weight:600}td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+.scroll-x{overflow-x:auto}
+.nav{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
+.nav div{max-width:860px;margin:0 auto;padding:9px 18px;display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.nav a{padding:4px 12px;border-radius:99px;color:var(--text);font-weight:600;font-size:13px}.nav a:hover{background:var(--surface2);text-decoration:none}.nav .alert{margin-left:auto;background:var(--bad-soft);color:var(--bad)}
+.page{max-width:860px;margin:0 auto;padding:30px 18px 90px}
+.kick{font-size:12px;text-transform:uppercase;letter-spacing:.1em;color:var(--muted)}
+.masthead h1{font-family:var(--serif);font-size:clamp(28px,5vw,40px);line-height:1.15;margin:8px 0 10px}
+.banner{display:block;border-radius:10px;padding:12px 16px;font-weight:600;margin-bottom:8px}
+.banner.complete{background:var(--ok-soft);color:var(--ok)}.banner.notes,.banner.notcomplete{background:var(--warn-soft);color:var(--warn)}.banner.unsafe,.banner.unresolved{background:var(--bad-soft);color:var(--bad)}
+.banner small{display:block;font-weight:400;margin-top:2px}
+.facts{display:flex;gap:22px;flex-wrap:wrap;margin:16px 0 0;color:var(--muted);font-size:13px}.facts b{color:var(--text);display:block;font-size:20px}
+.inj{border:1px dashed var(--bad);border-radius:10px;padding:10px 14px;margin-top:12px;font-size:13px}.inj pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 0;font-size:12px}
+h2.s{font-family:var(--serif);font-size:26px;margin:46px 0 4px}p.lead{color:var(--muted);margin-bottom:16px}
+.tl{position:relative;padding-left:28px}.tl::before{content:"";position:absolute;left:8px;top:8px;bottom:8px;width:2px;background:var(--line)}
+.vs{position:relative;margin-bottom:14px}.vdot{position:absolute;left:-27px;top:5px;width:18px;height:18px;border-radius:50%;background:var(--ok);display:grid;place-items:center;color:#fff;font-size:11px;font-weight:700}
+.vs .vdot::after{content:"\2713"}.vs.audit .vdot{background:var(--accent)}.vs.audit .vdot::after{content:"\25C6"}.vs.static .vdot{background:var(--muted)}.vs.static .vdot::after{content:"\25CB"}
+.vs.fail .vdot{background:var(--bad)}.vs.fail .vdot::after{content:"!"}.vs.none .vdot{background:var(--bad)}.vs.none .vdot::after{content:"!"}
+.vbody{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:12px 16px}.vtl{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}.vtl span{font-weight:700;color:var(--ok)}
+.vs.fail .vtl span,.vs.none .vtl span{color:var(--bad)}.vbody p{font-size:13.5px;margin-top:4px}.vbody pre{margin:8px 0 0;padding:8px 12px;border-radius:7px;background:var(--surface2);font-size:12px;overflow-x:auto}
+.checks{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}.checks span{background:var(--surface2);border-radius:99px;padding:0 10px;font-size:12px}
+.fl{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 14px;align-items:center}.fl button{border:1px solid var(--line);background:var(--surface);border-radius:99px;padding:2px 12px;font-size:12.5px}.fl button.on{background:var(--text);color:var(--bg);border-color:var(--text)}.fl .sp{margin-left:auto}
+.kg h3{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:22px 0 8px}
+.u{background:var(--surface);border:1px solid var(--line);border-radius:10px;margin-bottom:8px;scroll-margin-top:60px}.u[hidden],.kg[hidden]{display:none}
+.u summary{display:flex;align-items:center;gap:10px;padding:10px 14px;cursor:pointer;list-style:none}.u summary::-webkit-details-marker{display:none}
+.u summary::before{content:"\25B8";color:var(--muted);transition:transform .15s}.u[open] summary::before{transform:rotate(90deg)}
+.un{font-weight:600}.bars{display:flex;gap:3px;margin-left:auto}.bars i{width:7px;height:16px;border-radius:2px}
+.bars i.added{background:var(--add-bar)}.bars i.changed{background:var(--chg-bar)}.bars i.removed{background:var(--del-bar)}.bars i.fixed{background:var(--accent)}
+.uc{font-size:12px;color:var(--muted);min-width:70px;text-align:right}
+.ub{padding:2px 16px 14px;border-top:1px solid var(--line)}.ub>p{margin:10px 0}.vl{display:grid;gap:4px;font-size:13.5px;margin-bottom:12px}
+.cg{margin:12px 0}.cgh{display:flex;gap:8px;align-items:center;margin-bottom:5px}.cg .note{margin-top:4px}
+.tk{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-bottom:14px}
+.tk div{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:12px 16px}.tk b{display:block;font-size:24px;font-variant-numeric:tabular-nums}.tk span{color:var(--muted);font-size:12.5px}
+.tkbox{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:6px 8px 10px;margin-bottom:12px}.tkbox h4{margin:8px 10px 2px;font-size:13px}
+.ws{counter-reset:w}.w{counter-increment:w;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:12px 16px 12px 52px;margin-bottom:10px;position:relative}
+.w::before{content:counter(w);position:absolute;left:14px;top:12px;width:26px;height:26px;border-radius:50%;background:var(--surface2);display:grid;place-items:center;font-weight:700}
+.w.high::before{background:var(--bad-soft);color:var(--bad)}.w.med::before{background:var(--warn-soft);color:var(--warn)}
+.w label{display:flex;gap:8px;cursor:pointer;align-items:center}.w .wt{display:flex;align-items:center}.w p{font-size:13.5px;margin-top:4px}.do{color:var(--ok)}
+.w input:checked~.wt b{text-decoration:line-through;opacity:.55}
+.nt{background:var(--bad-soft);border-radius:10px;padding:12px 18px;margin-top:16px}.nt h4{margin-bottom:4px}.plain{list-style:disc;padding-left:20px}
+.rec{margin-top:40px;background:var(--surface);border:1px solid var(--line);border-radius:10px}.rec summary{padding:12px 16px;font-weight:600;cursor:pointer}
+.rg{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:18px;padding:0 16px 16px}.rg h4{margin:10px 0 4px;font-size:13px}
+</style></head><body>
+<div class="nav"><div><a href="#verified">Verified</a><a href="#changes">Changes</a><a href="#tokens">Time and tokens</a><a href="#watch">Watch list</a><a href="#rec">Run record</a>{{ALERT}}</div></div>
+<div class="page">
+<header class="masthead"><div class="kick">{{KICKER}}</div><h1>{{HEADLINE}}</h1>
+<!--t2r:banners-->
+<div class="facts"><!--t2r:facts--></div>
+<!--t2r:instruction-text--></header>
+<section id="verified"><h2 class="s">What was verified</h2><p class="lead">Checked in the running app, by a security audit, or on the model, strongest evidence first.</p><ol class="tl"><!--t2r:verified--></ol></section>
+<section id="changes"><h2 class="s">What changed, unit by unit</h2><p class="lead">Open a unit to see its checks and each change. The coloured bars show the mix of changes.</p>
+<div class="fl"><button class="on" data-s="all">All</button><button data-s="fixed">Fixed</button><button data-s="partial">Partly fixed</button><button data-s="attention">Needs attention</button><button data-s="ok">No change</button><button class="sp" id="ex" data-o="0">Expand all</button></div>
+<!--t2r:changes--></section>
+<section id="tokens"><h2 class="s">Time and tokens</h2><p class="lead">Computed from the decision log and the session transcripts by run_metrics; nothing here was counted by the model.</p><!--t2r:tokens--></section>
+<section id="watch"><h2 class="s">Untested, or worth a close look</h2><p class="lead">Most important first. Tick what you have reviewed.</p><!--t2r:watch--></section>
+<div id="rec"><!--t2r:record--></div>
+</div>
+<script>
+const $$=s=>[...document.querySelectorAll(s)];let st='all';
+$$('.fl [data-s]').forEach(b=>b.addEventListener('click',()=>{$$('.fl [data-s]').forEach(x=>x.classList.remove('on'));b.classList.add('on');st=b.dataset.s;
+$$('.u').forEach(u=>u.hidden=!(st==='all'||u.dataset.status===st));$$('.kg').forEach(g=>g.hidden=!g.querySelector('.u:not([hidden])'));}));
+const ex=document.getElementById('ex');if(ex)ex.addEventListener('click',e=>{const open=e.target.dataset.o!=='1';e.target.dataset.o=open?'1':'0';e.target.textContent=open?'Collapse all':'Expand all';$$('.u').forEach(u=>u.open=open);});
+$$('[data-open]').forEach(a=>a.addEventListener('click',()=>{const u=document.getElementById(a.dataset.open);if(u){u.hidden=false;u.open=true;}}));
+</script></body></html>

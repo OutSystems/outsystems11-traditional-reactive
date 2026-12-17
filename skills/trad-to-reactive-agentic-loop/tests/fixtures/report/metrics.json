@@ -1,0 +1,153 @@
+{
+ "start": 1795996800.0,
+ "end": 1796001160.0,
+ "seconds": 4360,
+ "activeSeconds": 4360,
+ "calls": 412,
+ "unreadableLogLines": 0,
+ "stages": [
+  {
+   "label": "To first merge",
+   "outcome": "merged",
+   "seconds": 1800,
+   "usage": {
+    "input_tokens": 40000,
+    "cache_creation_input_tokens": 150000,
+    "cache_read_input_tokens": 700000,
+    "output_tokens": 50000,
+    "all_tokens": 940000,
+    "calls": 10
+   },
+   "contains": [],
+   "kind": "merge"
+  },
+  {
+   "label": "Publish",
+   "outcome": "published",
+   "seconds": 600,
+   "usage": {
+    "input_tokens": 10000,
+    "cache_creation_input_tokens": 40000,
+    "cache_read_input_tokens": 200000,
+    "output_tokens": 10000,
+    "all_tokens": 260000,
+    "calls": 10
+   },
+   "contains": [],
+   "kind": "publish"
+  },
+  {
+   "label": "Runtime testing",
+   "outcome": "passed",
+   "seconds": 1350,
+   "usage": {
+    "input_tokens": 60000,
+    "cache_creation_input_tokens": 200000,
+    "cache_read_input_tokens": 900000,
+    "output_tokens": 70000,
+    "all_tokens": 1230000,
+    "calls": 10
+   },
+   "contains": [],
+   "kind": "runtime"
+  }
+ ],
+ "excluded": {},
+ "byKind": {
+  "to-merge": {
+   "label": "To a merge",
+   "count": 1,
+   "seconds": 1800,
+   "usage": {
+    "input_tokens": 40000,
+    "cache_creation_input_tokens": 150000,
+    "cache_read_input_tokens": 700000,
+    "output_tokens": 50000,
+    "all_tokens": 940000,
+    "calls": 10
+   }
+  },
+  "publish": {
+   "label": "Publish",
+   "count": 1,
+   "seconds": 600,
+   "usage": {
+    "input_tokens": 10000,
+    "cache_creation_input_tokens": 40000,
+    "cache_read_input_tokens": 200000,
+    "output_tokens": 10000,
+    "all_tokens": 260000,
+    "calls": 10
+   }
+  },
+  "runtime": {
+   "label": "Runtime testing",
+   "count": 1,
+   "seconds": 1350,
+   "usage": {
+    "input_tokens": 60000,
+    "cache_creation_input_tokens": 200000,
+    "cache_read_input_tokens": 900000,
+    "output_tokens": 70000,
+    "all_tokens": 1230000,
+    "calls": 10
+   }
+  }
+ },
+ "total": {
+  "input_tokens": 180000,
+  "cache_creation_input_tokens": 620000,
+  "cache_read_input_tokens": 3100000,
+  "output_tokens": 210000,
+  "all_tokens": 4110000,
+  "calls": 412,
+  "byAgent": {
+   "manager": {
+    "input_tokens": 90000,
+    "cache_creation_input_tokens": 400000,
+    "cache_read_input_tokens": 2300000,
+    "output_tokens": 120000,
+    "all_tokens": 2910000,
+    "calls": 260
+   },
+   "t2r-security-analyst": {
+    "input_tokens": 60000,
+    "cache_creation_input_tokens": 150000,
+    "cache_read_input_tokens": 500000,
+    "output_tokens": 60000,
+    "all_tokens": 770000,
+    "calls": 90
+   },
+   "t2r-runtime-tester": {
+    "input_tokens": 30000,
+    "cache_creation_input_tokens": 70000,
+    "cache_read_input_tokens": 300000,
+    "output_tokens": 30000,
+    "all_tokens": 430000,
+    "calls": 62
+   }
+  },
+  "byModel": {
+   "claude-opus-5-5": {
+    "input_tokens": 150000,
+    "cache_creation_input_tokens": 550000,
+    "cache_read_input_tokens": 2800000,
+    "output_tokens": 170000,
+    "all_tokens": 3670000,
+    "calls": 320
+   },
+   "claude-sonnet-5-5": {
+    "input_tokens": 30000,
+    "cache_creation_input_tokens": 70000,
+    "cache_read_input_tokens": 300000,
+    "output_tokens": 40000,
+    "all_tokens": 440000,
+    "calls": 92
+   }
+  }
+ },
+ "notes": [
+  "Idle time of 14m excluded from the stages."
+ ],
+ "longestGaps": []
+}
