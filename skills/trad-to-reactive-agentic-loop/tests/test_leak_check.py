@@ -278,10 +278,16 @@ class GenNarrow(NarrowCase):
                                           "expression": "GetItems.List mapTo { User.Id: User.Id, User.Name: User.Name }"}])
         self.assertIn('var srv = new HashSet<string> { "GetItemsServerAction", "Wrapper_Srv" };', code)
         self.assertNotIn("Internal_Srv", code)   # no client call reaches it: it keeps the whole entity
-        self.assertIn('setMap("GetItemsServerAction", "Output Variables", 0, 2, "GetItems.List mapTo { User.Id: User.Id, User.Name: User.Name }");', code)
+        self.assertIn('eSpace.ServerActions.Named("GetItemsServerAction").Nodes.OfType<OutSystems.Model.Logic.Nodes.IAssignNode>().Single(x => x.Label == "Output Variables");', code)
+        self.assertIn('mn0.Assignments.Count() != 2', code)
+        self.assertIn('mn0.Assignments.ElementAt(0).SetValue("GetItems.List mapTo { User.Id: User.Id, User.Name: User.Name }");', code)
         # each attribute takes the type the entity's own attribute has: a foreign key's Identifier is another entity's, not User's
-        self.assertIn('Tuple.Create("Id", attrType(ent0, "Id"))', code)
-        self.assertIn('Tuple.Create("Name", attrType(ent0, "Name"))', code)
+        self.assertIn('var at0_0 = ent0.Attributes.FirstOrDefault(x => x.Name == "Id");', code)
+        self.assertIn('new Tuple<string, OutSystems.Model.Types.ITypeSignature>("Id", at0_0.DataType)', code)
+        self.assertIn('new Tuple<string, OutSystems.Model.Types.ITypeSignature>("Name", at0_1.DataType)', code)
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+        import sandbox_check
+        self.assertEqual(sandbox_check.violations(code), [])   # no helper delegate, no Tuple.Create, no while (restricted sandbox)
         self.assertNotIn("ent0.IdentifierType", code)
         self.assertNotIn("eSpace.GetAllDescendantsOfType", code)   # never a sweep of the whole module
 
@@ -350,7 +356,7 @@ class GenNarrow(NarrowCase):
         self.assertIn("hand-written mapTo", err)
         self.assertEqual(self.plan()["mapTo"], [])
         self.assertEqual([m["unit"] for m in self.plan()["manual"]], ["GetItemsServerAction"])
-        self.assertNotIn("setMap(", code.replace("Action<string, string, int, int, string> setMap", ""))
+        self.assertNotIn(".SetValue(", code)
 
     def test_it_needs_a_narrow_section_with_types_and_client_dumps(self):
         self.seed_module()
@@ -372,6 +378,8 @@ class LeakGate(GateCase):
     def setUp(self):
         super().setUp()
         (self.run_ / "dumps" / "reactive").mkdir(parents=True)
+        # the static checks ran after every apply of these cases (merge_gate.static_gate; tests/test_enforced_steps.py tests it)
+        w(self.run_ / "static-checks.json", {"selector-check": {"at": time.time() + 3600}, "script-risks": {"at": time.time() + 3600}})
         self.verdict(1, auditedUnits=["Header", "Login"], findings=[])
         time.sleep(0.05)
 

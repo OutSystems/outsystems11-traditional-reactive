@@ -10,6 +10,7 @@ import json, os, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 import sys as _sys, os as _os; _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))  # noqa: E401,E402
 from t2r_layout import run_of, state_of, project_file  # noqa: E402  (tests/t2r_layout.py)
+PRINTER = "// @@NODES-PRINTER@@"   # the shared node printer of the UI dump templates
 
 HERE = Path(__file__).resolve().parent
 SCRIPTS = HERE.parent / "scripts"
@@ -63,6 +64,13 @@ class Project(unittest.TestCase):
 class ApplyGuard(Project):
     MECH = {"tool": "Read", "in": {"file_path": "C:\\s\\reference\\model-api-mechanics.md"}}
     PROC = {"tool": "Read", "in": {"file_path": "/s/reference/manager-procedures.md", "offset": 10}}
+    RECIPES = {"tool": "Read", "in": {"file_path": "/s/reference/widget-recipes.md"}}
+
+    def setUp(self):
+        super().setUp()
+        # the run's one question was prepared and had nothing to ask, so the agent-launch checks below are the ones under test
+        # (the question itself: test_nothing_to_ask_or_already_added_never_holds_a_round and tests/test_enforced_steps.py)
+        (self.run_ / "startup-question.json").write_text(json.dumps({"ask": False, "items": []}))
 
     def guard(self, evt):
         return py(GUARD, self.root, evt)
@@ -73,6 +81,38 @@ class ApplyGuard(Project):
         self.assertIn("model-api-mechanics.md", err)
         self.log_rows(self.MECH)
         self.assertEqual(self.guard(apply_evt('eSpace => { throw new Exception("x"); }'))[0], 0)
+
+    def test_a_read_for_another_run_of_the_same_session_counts(self):
+        other = self.root / "t2r-runs" / "Producer_11111111" / "run"; other.mkdir(parents=True)
+        row = lambda session: json.dumps({"agent": "manager", "ts": "x", "session": session, **self.MECH}) + "\n"
+        (other / "decision-log.jsonl").write_text(row("another-session"))
+        evt = {**apply_evt('eSpace => { throw new Exception("x"); }'), "session_id": "S-1"}
+        self.assertEqual(self.guard(evt)[0], 2)                  # read in another session: no longer in the manager's context
+        (other / "decision-log.jsonl").write_text(row("S-1"))
+        self.assertEqual(self.guard(evt)[0], 0)                  # the producer's run of this session read it
+
+    def test_a_style_block_waits_for_a_css_trial_of_the_newest_candidate(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+        import style_block
+        self.log_rows(self.MECH, self.PROC, self.RECIPES)
+        code = style_block.build("T2RStyles", [("Common", "LayoutTopMenu")], ".popup-dialog { max-width: 640px; }")
+        # no UI-fidelity CSS in the run (a producer run, or rules moved from a Traditional stylesheet): nothing to try, it goes in
+        self.assertEqual(self.guard(apply_evt(code))[0], 0)
+        (self.run_ / "returns").mkdir(exist_ok=True)
+        (self.run_ / "returns" / "t2r-ui-fidelity-analyst-f1.json").write_text(json.dumps({"agentType": "t2r-ui-fidelity-analyst", "findings": [
+            {"kind": "parity", "unit": "Popup", "proposedEdit": {"css": ".popup-dialog { max-width: 640px; }"}}]}))
+        rc, _, err = self.guard(apply_evt(code))
+        self.assertEqual(rc, 2)
+        self.assertIn("[work left]", err)                       # no candidate: the analyst's CSS was never tried in the page
+        self.assertIn("collect-css", err)
+        td = self.run_ / "trial"; td.mkdir()
+        (td / "candidate-1.css").write_text(".popup-dialog { max-width: 640px; }")
+        rc, _, err = self.guard(apply_evt(code))
+        self.assertEqual(rc, 2)
+        self.assertIn("candidate-1.css was not tried", err)
+        (td / "tried.jsonl").write_text(json.dumps({"at": time.time() + 1, "sha256": "x"}) + "\n")
+        self.assertEqual(self.guard(apply_evt(code))[0], 0)      # tried since: it goes in
+        self.assertEqual(self.guard(apply_evt('eSpace => { throw new Exception("x"); }'))[0], 0)   # any other lambda is not held
 
     def test_a_subagent_read_does_not_count(self):
         self.log_rows({**self.MECH, "agent": "t2r-logic-analyst"})
@@ -86,6 +126,18 @@ class ApplyGuard(Project):
         self.assertIn("manager-procedures.md", err)
         self.log_rows(self.PROC)
         self.assertEqual(self.guard(apply_evt(code))[0], 0)
+
+    def test_a_widget_lambda_waits_for_the_recipes_read_a_probe_included(self):
+        # a real run never read widget-recipes.md: eight probes failed on names it lists as not existing, and the user was told a
+        # Dropdown had no empty option although its recipe sets one
+        self.log_rows(self.MECH)
+        probe = 'eSpace => { var b = eSpace.MobileFlows.SelectMany(f => f.Nodes).OfType<IMobileBlock>().First(); throw new Exception("PROBE:" + b.Placeholders.Count()); }'
+        rc, _, err = self.guard(apply_evt(probe))
+        self.assertEqual(rc, 2)
+        self.assertIn("widget-recipes.md", err)
+        self.assertEqual(self.guard(apply_evt('eSpace => { throw new Exception("x"); }'))[0], 0)   # no widget work: not held
+        self.log_rows({"tool": "Read", "in": {"file_path": "C:\\s\\reference\\widget-recipes.md"}})
+        self.assertEqual(self.guard(apply_evt(probe))[0], 0)
 
     def test_after_the_first_apply_only_deletes_need_a_read(self):
         (self.run_ / "applies").mkdir()
@@ -108,7 +160,7 @@ class ApplyGuard(Project):
                     'c.IsReminder = false; m++; } } if (m == 0) { throw new Exception("none"); } }')
 
     def test_an_apply_that_only_edits_comments_is_blocked(self):
-        self.log_rows(self.MECH, self.PROC)
+        self.log_rows(self.MECH, self.PROC, self.RECIPES)
         rc, _, err = self.guard(apply_evt(self.COMMENT_ONLY))
         self.assertEqual(rc, 2)
         self.assertIn("comment nodes", err)
@@ -119,7 +171,7 @@ class ApplyGuard(Project):
                 self.assertEqual(self.guard(apply_evt(code))[0], 2)
 
     def test_a_comment_edit_that_comes_with_a_real_change_is_not_blocked(self):
-        self.log_rows(self.MECH, self.PROC)
+        self.log_rows(self.MECH, self.PROC, self.RECIPES)
         real = ('eSpace => { var blk = eSpace.MobileFlows.Named("Common").Nodes.OfType<IMobileBlock>().Named("ApplicationTitle"); '
                 'foreach (var lk in blk.GetAllDescendantsOfType<ILink>()) { lk.OnClick.Arguments.First().SetValue("GetOwnerURLPath()"); } '
                 'foreach (var c in eSpace.ClientActions.Named("GetEntryURL").GetAllDescendantsOfType<ICommentNode>()) { c.Text = "Not used"; } }')
@@ -127,7 +179,7 @@ class ApplyGuard(Project):
 
     def test_a_text_set_on_a_widget_is_no_comment_edit_because_a_filter_mentions_comment_nodes(self):
         # the guard must see that the object whose Text is set is a comment node, not only that ICommentNode is named somewhere
-        self.log_rows(self.MECH, self.PROC)
+        self.log_rows(self.MECH, self.PROC, self.RECIPES)
         widget = ('eSpace => { var s = eSpace.MobileFlows.Named("Common").Nodes.OfType<IMobileScreen>().Named("Home"); '
                   'foreach (var w in s.GetAllDescendantsOfType<ITextWidget>().Where(x => !(x is ICommentNode))) { w.Text = "Hello"; } }')
         self.assertEqual(self.guard(apply_evt(widget))[0], 0)
@@ -154,7 +206,7 @@ class ApplyGuard(Project):
 
     def with_facts(self):
         (self.run_ / "facts.json").write_text(json.dumps(self.FACTS))
-        self.log_rows(self.MECH, self.PROC)
+        self.log_rows(self.MECH, self.PROC, self.RECIPES)
 
     def test_a_block_a_reference_does_not_have_is_blocked_and_one_it_has_is_not(self):
         self.with_facts()
@@ -176,7 +228,7 @@ class ApplyGuard(Project):
                 self.assertEqual(self.guard(apply_evt(self.ATTR % ok))[0], 0)
 
     def test_the_names_check_waits_for_facts_and_can_be_waived(self):
-        self.log_rows(self.MECH, self.PROC)
+        self.log_rows(self.MECH, self.PROC, self.RECIPES)
         self.assertEqual(self.guard(apply_evt(self.CARD % "CardSectioned"))[0], 0)   # no facts.json: nothing to check against
         (self.run_ / "facts.json").write_text(json.dumps(self.FACTS))
         waived = "// t2r:names-ok this apply creates the block\n" + self.CARD % "CardSectioned"
@@ -250,6 +302,20 @@ class ApplyGuard(Project):
         (self.run_ / "module.json").write_text(json.dumps({"active": False}))
         self.assertEqual(self.guard(apply_evt("eSpace => { n.IsDisabled = true; }"))[0], 0)
 
+    def test_an_agent_dispatch_never_names_a_model(self):
+        # the model the user picked for the conversion runs every t2r agent, under any runtime, in a run or not
+        for active in (True, False):
+            (self.run_ / "module.json").write_text(json.dumps({"active": active}))
+            for typ in ("t2r-security-analyst", "trad-to-reactive:t2r-runtime-tester"):
+                with self.subTest(active=active, typ=typ):
+                    rc, _, err = self.guard({"tool_name": "Agent", "tool_input": {"subagent_type": typ, "prompt": "x", "model": "opus"}})
+                    self.assertEqual(rc, 2)
+                    self.assertIn("session's model", err)
+        rc = self.guard({"tool_name": "Agent", "tool_input": {"subagent_type": "general-purpose", "prompt": "x", "model": "opus"}})[0]
+        self.assertEqual(rc, 0)   # not a t2r agent: not the skill's to decide
+        rc = self.guard({"tool_name": "Agent", "tool_input": {"subagent_type": "t2r-security-analyst", "prompt": "x", "model": "inherit"}})[0]
+        self.assertEqual(rc, 0)
+
     def dumper(self, entries, extra=""):
         lst = self.run_ / "dump-list.json"
         lst.write_text(json.dumps(entries))
@@ -296,9 +362,13 @@ class ApplyGuard(Project):
         self.assertEqual(self.launch("t2r-logic-analyst", tr)[0], 0)
 
     def test_nothing_to_ask_or_already_added_never_holds_a_round(self):
-        self.assertEqual(self.launch("t2r-logic-analyst")[0], 0)            # no missing-refs.json yet
+        (self.run_ / "startup-question.json").unlink()
+        rc, _, err = self.launch("t2r-logic-analyst")                       # the question was never prepared: a round waits
+        self.assertEqual(rc, 2)
+        self.assertIn("startup-question", err)
         (self.run_ / "missing-refs.json").write_text(json.dumps({"ask": None}))
-        self.assertEqual(self.launch("t2r-logic-analyst")[0], 0)
+        (self.run_ / "startup-question.json").write_text(json.dumps({"ask": False, "items": []}))
+        self.assertEqual(self.launch("t2r-logic-analyst")[0], 0)            # prepared, nothing to ask
         (self.run_ / "missing-refs.json").write_text(json.dumps({"ask": "OutSystemsUI: Carousel", "resolvedAt": "2026-12-10T22:20:00Z"}))
         self.assertEqual(self.launch("t2r-logic-analyst")[0], 0)
 
@@ -791,6 +861,19 @@ class Credentials(Project):
         (home / ".claude" / "settings.json").write_text("not json")
         self.assertFalse(tool(self.root, *base)[1]["ask"])
 
+    def test_permissions_check_reads_claude_settings_only_under_claude_code(self):
+        # another runtime's permissions are not in .claude/settings*.json: under it nothing is asked for
+        home = Path(self.root) / "home"
+        (home / ".claude").mkdir(parents=True)
+        env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "CLAUDE_PROJECT_DIR")}
+        for extra in ({"COPILOT_CLI": "1", "CLAUDECODE": "1"}, {}):
+            with self.subTest(extra=extra):
+                r = subprocess.run([sys.executable, str(TOOL), "permissions-check", "--home", str(home), "--project-dir", str(self.root)],
+                                   capture_output=True, text=True, env={**env, **extra, "T2R_PROJECT_DIR": str(self.root)})
+                body = json.loads(r.stdout)
+                self.assertEqual((r.returncode, body["ask"], body["missing"], body["runtime"]), (0, False, [], "copilot" if extra else "other"))
+                self.assertIn("not Claude Code", body["note"])
+
     def test_permissions_check_lets_deny_and_ask_rules_win_over_allow(self):
         home = Path(self.root) / "home"
         (home / ".claude").mkdir(parents=True)
@@ -879,9 +962,49 @@ class TrimmedResults(Project):
         small = self.post({"mutatedOmlPath": "", "exceptionMessage": "### A\nshort"})["updatedMCPToolOutput"]
         self.assertEqual(small["exceptionMessage"], "### A\nshort")
 
+    def test_a_stack_trace_that_repeats_the_probe_text_is_cut(self):
+        big = "### A\n" + "x" * 5000
+        trace = "System.Exception: " + big.replace("\n", "\r\n") + "\r\n   at Submission#0.b__0_0(IESpace eSpace) in :line 359\r\n" \
+                + "   at OutSystems.Model.API.Undo.Run()\r\n   at Other.Frame()"
+        resp = {"mutatedOmlPath": "", "exceptionMessage": big, "exceptionStackTrace": trace}
+        obj = self.post(resp)["updatedMCPToolOutput"]
+        st = obj["exceptionStackTrace"]
+        self.assertLess(len(st), 400)
+        self.assertIn("[repeats exceptionMessage]", st)
+        self.assertIn(":line 359", st)
+        self.assertNotIn("Other.Frame", st)
+        self.assertIn(str(self.run_ / "reads" / "1.txt"), st)
+        self.assertEqual(json.loads((self.run_ / "reads" / "1.txt").read_text())["exceptionStackTrace"], trace)   # whole on disk
+        short = self.post({"mutatedOmlPath": "", "exceptionMessage": "boom", "exceptionStackTrace": "System.Exception: boom\n   at X"})
+        self.assertEqual(short["updatedMCPToolOutput"]["exceptionStackTrace"], "System.Exception: boom\n   at X")
+
     def test_full_results_when_the_user_asks(self):
         out = self.post({**SAVED, "validationMessages": self.VAL}, env={"T2R_FULL_RESULTS": "1"})
         self.assertNotIn("updatedMCPToolOutput", out)
+
+
+class UnmergedCap(Project):
+    """Service Studio refuses every apply after 20 saving ones without a merge: run_log warns from the 15th, counting from the last
+    merge that took and the start of the edit session."""
+    post = TrimmedResults.post
+
+    def apply(self):
+        return self.post(dict(SAVED), inp={"input": {"eSpaceName": "S", "code": "eSpace => { eSpace.Name = eSpace.Name; }"}})
+
+    def test_the_warning_starts_at_15_and_counts_from_the_merge_and_the_session(self):
+        notes = [(self.apply() or {}).get("additionalContext") or "" for _ in range(16)]
+        self.assertFalse(any("saving applies since the last merge" in n for n in notes[:14]))
+        self.assertIn("15 saving applies since the last merge", notes[14])
+        self.assertIn("4 left", notes[15])
+        (self.run_ / "merges.log").write_text("2026-01-01T00:00:00Z\tapplies=16\tmerged=true\n")
+        self.assertNotIn("since the last merge", (self.apply() or {}).get("additionalContext") or "")
+        (self.run_ / "merges.log").write_text("")
+        (self.run_ / "edit-sessions.json").write_text(json.dumps({"S": {"open": True, "run": True, "startApply": 10}}))
+        self.assertNotIn("since the last merge", (self.apply() or {}).get("additionalContext") or "")   # 8 since the session start
+        (self.run_ / "edit-sessions.json").write_text(json.dumps({"S": {"open": True, "run": True, "startApply": 0}}))
+        for _ in range(2):
+            n = (self.apply() or {}).get("additionalContext") or ""
+        self.assertIn("refuses every apply, read-only ones too, until omlMerge", n)
 
 
 class CreatedUnits(Project):
@@ -995,15 +1118,18 @@ class DumpAll(Project):
         (self.run_ / "unit-kinds.json").write_text(json.dumps({"Items": "screen", "Menu": "block", "GetX": "server", "Fmt": "client", "jq": "script"}))
         (self.run_ / "traditional.json").write_text(json.dumps({"units": {"Items": {"kind": "screen"}, "Menu": {"kind": "block"}, "GetX": {"kind": "server"}}}))
 
-    def test_one_lambda_per_module_with_the_helpers_written_once(self):
+    def test_one_lambda_per_module_that_the_restricted_sandbox_accepts(self):
         for trad in (False, True):
             with self.subTest(traditional=trad):
                 c, code, _ = tool(self.root, "gen-dump-all", "--run-dir", self.run_, "--print", *(("--traditional",) if trad else ()))
                 self.assertEqual(c, 0)
                 self.assertTrue(code.startswith("eSpace => {") and code.rstrip().endswith("}"))
-                self.assertEqual(code.count("Func<IEnumerable<OutSystems.Model.IArgument>, string> ar ="), 1)
-                self.assertEqual(code.count(" wl = w =>"), 1)
-                self.assertEqual(code.count(" act = (hdr, s) =>"), 1)
+                sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+                import sandbox_check
+                self.assertEqual(sandbox_check.violations(code), [])          # no delegate variable, loop or try (sandbox_check.py)
+                self.assertNotIn("Func<", code)
+                self.assertEqual(code.count(PRINTER), 1)                         # one node printer serves every screen and block action
+                self.assertIn("jobs.Add((o.Count, a.Nodes.ToList()));", code)
                 for k in ("block", "screen", "server", "script") + (() if trad else ("client",)):
                     self.assertIn(f'o.Add("kind={k}");', code)
                 self.assertNotIn("System.", code)

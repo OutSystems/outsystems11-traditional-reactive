@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Installs (or checks) what the skill needs from the agent runtime: Claude Code, GitHub Copilot CLI, or both.
 
-  install.py --runtime claude|copilot|both [--check] [--home DIR] [--agents-dir DIR] [--models FILE]
+  install.py --runtime claude|copilot|both [--check] [--home DIR] [--agents-dir DIR]
 
 claude   the capture routes of install_capture_hooks.py (a Stop hook in each t2r-* agent file, a SubagentStop hook in
          ~/.claude/settings.json); its own options (--agents-dir, --settings) pass through.
@@ -14,11 +14,9 @@ copilot  written from this repository, never by hand (probed against Copilot CLI
          - <home>/.copilot/agents/t2r-*.agent.md: each agent file of the repo converted. The body is kept. The tools are mapped
            (Read -> view, Grep -> grep, Glob -> glob, Bash -> bash, Write -> create, Edit -> edit, mcp__<s>__<t> -> <s>-<t>), the
            Claude-only keys (hooks, skills) are dropped, and an agent that preloads a skill is told to read it first.
-         - models: each agent's Claude alias names a tier (opus -> deep, sonnet -> standard, haiku -> light). The tier's model
-           comes from <home>/.copilot/t2r-models.json ({"deep": "<model>", "standard": "<model>", "light": "<model>"}, or
-           --models). A tier with no model leaves the agent on the session's model. The Security analyst gates every merge, so
-           its tier must have an explicit model: `--check` fails until it has one (never Copilot's `auto`, which picks per
-           request).
+         - models: no converted agent names a model, so each runs on the model of the session that starts it, as the repo's
+           agent files do (`model: inherit`): the model the user picks for the conversion runs every agent. A `model:` line
+           in a source agent file is dropped, and an older ~/.copilot/t2r-models.json is not read.
          The skill folder itself is copied by the user (README, Install); --check reports when no copy is found.
 --check  changes nothing; exit 1 with what is missing, else 0. hook.sh selftest runs it for the runtime it is in.
 """
@@ -27,8 +25,6 @@ from pathlib import Path
 
 SKILL = "trad-to-reactive-agentic-loop"
 HERE = Path(__file__).resolve().parent
-TIERS = {"opus": "deep", "sonnet": "standard", "haiku": "light"}
-GATING = ("t2r-security-analyst",)
 BLOCKING = ("merge_gate", "file_guard", "apply_guard", "deny_tool")
 COPILOT_TOOLS = {"Read": "view", "Grep": "grep", "Glob": "glob", "Bash": "bash", "Write": "create", "Edit": "edit"}
 
@@ -42,9 +38,11 @@ HOOK_TABLE = [
     ("PreToolUse", "file_guard", "bash|create|edit|view|Bash|Write|Edit|MultiEdit|NotebookEdit|Read", 60, 0),
     ("PreToolUse", "apply_guard", "applyModelApiCode|task|Agent", 60, 0),
     ("PreToolUse", "token_fill", "omlPublish|omlReset|refreshReferences|searchDependencyElements|addDependency|startOmlEditSession|endOmlEditSession|runQuery|getDataExposure|getValidationMessages|listOpenModules|getScreen|getWebBlock|getServerAction|getClientAction|convertToReactive|searchApps|openModule|closeModule", 30, 0),
-    ("PostToolUse", "run_log", "omlMerge|omlPublish|applyModelApiCode|getValidationMessages", 60, 0),
+    ("PostToolUse", "run_log", "omlMerge|omlPublish|applyModelApiCode|getValidationMessages|getDataExposure|startOmlEditSession|endOmlEditSession", 60, 0),
     ("PostToolUse", "capture_return", "task|Agent", 60, 0),
     ("PostToolUse", "decision_log", None, 30, 0),
+    # a start refused with "already started" means a session is open (run_log.py, edit-sessions.json)
+    ("PostToolUseFailure", "run_log", "startOmlEditSession", 30, 0),
     ("PostToolUseFailure", "decision_log", None, 30, 0),
     ("SubagentStop", "capture_return", None, 60, 0),
     ("UserPromptSubmit", "capture_return", None, 30, 0),
@@ -95,26 +93,22 @@ def copilot_tools(value):
     return list(dict.fromkeys(out))
 
 
-def convert_agent(text, models, skills_dir):
-    """(the .agent.md text, its tier, its model or None) of one Claude Code agent file."""
+def convert_agent(text, skills_dir):
+    """The .agent.md text of one agent file of this repo. It names no model: the agent runs on the session's model."""
     fm, body = split_frontmatter(text)
     if fm is None:
         raise ValueError("no YAML frontmatter")
     name = fm_value(fm, "name")
     desc_head = fm_value(fm, "description") or ""
     desc = " ".join(l.strip() for l in fm_block(fm, "description").splitlines()) if desc_head in (">-", ">", "|") else desc_head
-    tier = TIERS.get((fm_value(fm, "model") or "").lower())
-    model = models.get(tier) if tier else None
     skills = [l.strip()[2:].strip() for l in fm_block(fm, "skills").splitlines() if l.strip().startswith("- ")]
     lines = ["---", f"name: {name}", "description: " + json.dumps(desc), "tools: " + json.dumps(copilot_tools(fm_value(fm, "tools")))]
-    if model:
-        lines.append("model: " + json.dumps(model))
     lines.append("---")
     pre = ""
     if skills:
         pre = ("Copilot CLI preloads no skill into an agent: before anything else, read "
                + ", ".join(f"`{skills_dir}/{s}/SKILL.md`" for s in skills) + " (the skill the text below calls preloaded).\n\n")
-    return "\n".join(lines) + "\n" + pre + body.lstrip("\n"), tier, model
+    return "\n".join(lines) + "\n" + pre + body.lstrip("\n")
 
 
 def source_agents(agents_dir):
@@ -142,29 +136,20 @@ def write(path, text, check, problems):
     print(f"wrote {path}")
 
 
-def install_copilot(home, check, agents_dir=None, models_file=None):
+def install_copilot(home, check, agents_dir=None):
     problems = []
     base = home / ".copilot"
-    mf = Path(models_file) if models_file else base / "t2r-models.json"
-    try:
-        models = json.loads(mf.read_text(encoding="utf-8")) if mf.is_file() else {}
-    except ValueError as e:
-        return [f"{mf}: not valid JSON ({e})"]
-    models = {k: v for k, v in models.items() if isinstance(v, str) and v.strip()} if isinstance(models, dict) else {}
     write(base / "hooks" / "t2r.json", json.dumps(copilot_hooks(), indent=2) + "\n", check, problems)
     files = source_agents(agents_dir)
     if not files:
         problems.append("no t2r-*.md agent files found to convert (pass --agents-dir)")
     for f in files:
         try:
-            text, tier, model = convert_agent(f.read_text(encoding="utf-8"), models, (base / "skills").as_posix())
+            text = convert_agent(f.read_text(encoding="utf-8"), (base / "skills").as_posix())
         except ValueError as e:
             problems.append(f"{f}: {e}")
             continue
         write(base / "agents" / f"{f.stem}.agent.md", text, check, problems)
-        if f.stem in GATING and tier and not model:
-            problems.append(f"{f.stem} gates every merge: set a model for its tier \"{tier}\" in {mf} (never `auto`), then run "
-                            "install.py --runtime copilot again")
     if not any((d / SKILL / "SKILL.md").is_file() for d in (base / "skills", home / ".claude" / "skills")):
         problems.append(f"the skill folder is not in {base / 'skills'}: copy skills/{SKILL}/ there (README, Install)")
     return problems
@@ -173,23 +158,23 @@ def install_copilot(home, check, agents_dir=None, models_file=None):
 def main(argv):
     rt = next((argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "--runtime"), None)
     if rt not in ("claude", "copilot", "both"):
-        print("usage: install.py --runtime claude|copilot|both [--check] [--home DIR] [--agents-dir DIR] [--models FILE]", file=sys.stderr)
+        print("usage: install.py --runtime claude|copilot|both [--check] [--home DIR] [--agents-dir DIR]", file=sys.stderr)
         return 2
     opt = lambda k: next((argv[i + 1] for i, a in enumerate(argv[:-1]) if a == k), None)
     check, rc = "--check" in argv, 0
     if rt in ("claude", "both"):
         sys.path.insert(0, str(HERE))
         import install_capture_hooks
-        rest = [a for i, a in enumerate(argv) if a not in ("--runtime", rt, "--home", "--models") and not (i and argv[i - 1] in ("--home", "--models"))]
+        rest = [a for i, a in enumerate(argv) if a not in ("--runtime", rt, "--home") and not (i and argv[i - 1] == "--home")]
         rc |= install_capture_hooks.main(rest)
     if rt in ("copilot", "both"):
         home = Path(opt("--home")) if opt("--home") else Path.home()
-        problems = install_copilot(home, check, opt("--agents-dir"), opt("--models"))
+        problems = install_copilot(home, check, opt("--agents-dir"))
         if problems:
             print("copilot: NOT installed\n  " + "\n  ".join(problems), file=sys.stderr)
             rc |= 1
         else:
-            print("copilot: installed (hooks, agents, models)")
+            print("copilot: installed (hooks, agents)")
     return rc
 
 

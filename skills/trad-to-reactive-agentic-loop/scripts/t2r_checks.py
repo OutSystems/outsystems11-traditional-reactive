@@ -35,7 +35,8 @@ import t2r_extra as X  # noqa: E402  (t2r_extra imports this module only inside 
 
 
 def _out(obj, code=0):
-    print(json.dumps(obj, indent=2, ensure_ascii=False))
+    import next_steps   # the step after this command, when it does not say (next_steps.py)
+    print(json.dumps(next_steps.with_next(obj, code), indent=2, ensure_ascii=False))
     sys.exit(code)
 
 
@@ -59,6 +60,51 @@ def _append(path, items):
         if not isinstance(cur, list):
             _bad(f"{p} is not a JSON list")
     p.write_text(json.dumps(cur + items, indent=1, ensure_ascii=False), encoding="utf-8")
+
+
+STAMPS = "static-checks.json"
+STAMP_KINDS = ("screen", "block", "client", "script")   # the dumps selector-check and script-risks read
+
+
+def _current_or_refuse(dumps, check):
+    """The run folder when `dumps` are the run's own Reactive dumps, after refusing to run over any screen, block, client-action or
+    script dump an apply changed after it was taken (the result would describe the module as it was): dump-refresh first. None for
+    other dumps (no stamp, nothing refused)."""
+    run = X._run_of_dumps(dumps)
+    if run is None:
+        return None
+    try:
+        units = json.loads((run / "units.json").read_text(encoding="utf-8")).get("units") or []
+        kp = run / "unit-kinds.json"
+        kinds = json.loads(kp.read_text(encoding="utf-8")) if kp.is_file() else {}
+    except (OSError, ValueError, AttributeError):
+        return run
+    paths = X.dump_paths(Path(dumps))
+    stale, missing = X.stale_dumps(run, units, kinds, paths)
+    old = [u for u in stale if paths.get(u, {}).get("kind") in STAMP_KINDS]
+    absent = [u for u in missing if kinds.get(u) in STAMP_KINDS]   # a unit with no dump would be skipped, and the stamp would cover it
+    if old or absent:
+        _bad(f"{check}: the dumps of {len(old) + len(absent)} unit(s) are out of date or missing ({(old + absent)[:8]}): run "
+             f"`t2r_tools dump-refresh --run-dir {run}`, apply its lambda and split-bulk the result, then run this check again (the merge "
+             "gate takes only a check run after the last apply)")
+    return run
+
+
+def _stamp(run, check, findings):
+    """Record in <run>/static-checks.json (hook-protected) that `check` ran over current dumps, when and with how many findings: the
+    merge gate asks for both checks run after the last apply that changed a unit (merge_gate.static_gate)."""
+    if run is None:
+        return
+    p = Path(run) / STAMPS
+    import time, file_lock
+    with file_lock.locked(p):   # selector-check and script-risks run side by side must not lose each other's stamp
+        try:
+            cur = json.loads(p.read_text(encoding="utf-8"))
+            cur = cur if isinstance(cur, dict) else {}
+        except (OSError, ValueError):
+            cur = {}
+        cur[check] = {"at": round(time.time(), 3), "findings": findings}
+        file_lock.write_json(p, cur, indent=1)
 
 
 def _unit_list(dumps, kinds):
@@ -189,6 +235,7 @@ def script_param_selectors(scripts):
 
 
 def selector_check(dumps, append_to=None):
+    run = _current_or_refuse(dumps, "selector-check")
     units = _unit_list(dumps, ("block", "screen"))
     scripts = _units(dumps, "script")
     params = script_param_selectors(scripts)
@@ -237,6 +284,7 @@ def selector_check(dumps, append_to=None):
                                                 "block's top widgets in a new container when there is none)"})
         # the rest (a class no widget sets) may come from a placeholder's content or the script itself: not a finding
     _append(append_to, [dict(f, check="selector-check") for f in findings])
+    _stamp(run, "selector-check", len(findings))
     _out({"findings": findings, "checked": checked, "units": len(units), "scripts": len(scripts)})
 
 
@@ -278,6 +326,7 @@ def _line_of(text, idx):
 
 
 def script_risks(dumps, append_to=None):
+    run = _current_or_refuse(dumps, "script-risks")
     scripts = _units(dumps, "script")
     units = _unit_list(dumps, ("block", "screen"))
     texts = [t for _, t in scripts.values()]
@@ -313,6 +362,7 @@ def script_risks(dumps, append_to=None):
     _append(append_to, [dict(r, check="script-risks", problem="rerun-unsafe", unit=r["script"]) for r in rerun]
             + [dict(m, check="script-risks", problem="moves-rendered-dom") for m in moves]
             + [dict(d, check="script-risks", problem="missing-dependency") for d in deps])
+    _stamp(run, "script-risks", len(rerun) + len(moves) + len(deps))
     _out({"rerunUnsafe": rerun, "movesRenderedDom": moves, "missingDependencies": deps,
           "note": "risks, not errors: fix the re-run ones (unbind or guard); list the DOM moves in section 9 and cover their blocks in "
                   "the runtime test (rules/topics/converted-scripts.md, Scripts that must run again)"})

@@ -2,6 +2,23 @@
 
 Moved out of `SKILL.md` so the manager's context carries them only when needed. Section numbers (§ n) refer to `SKILL.md`. Read this file before the first `applyModelApiCode` of a run, and again when one of the cases below comes up.
 
+## The restricted code sandbox, and the 20-apply limit
+
+**Service Studio checks every lambda against a C# subset before it compiles it** (the `servicestudio-mcp-oml` skill,
+`reference/lambda-contract.md` → "The sidecar's check"): no `for`, `while` or `do` (only `foreach`, with `break`), no `try`/`catch`, no
+`Func<...>` / `Action<...>` variable and no lambda except as a method-call argument, no local function and no call that is not on a member
+access (`f(x)`), no static call outside `string.Join`, `string.IsNullOrEmpty` and `Math.Max`, no anonymous object (`new { ... }`), no sized
+array. One violation rejects the whole call (`restrictionErrors: (line,col) error: ...`). The `gen-*` lambdas already pass: `t2r_tools`
+inlines their one-line helpers and checks each against these rules (`scripts/sandbox_check.py`; a `sandboxWarning` in a command's output
+means a generator broke the rules: send the lambda anyway and report it). Write your own lambdas, and judge an agent's, the same way:
+a walk of unknown length is a `foreach` over a list sized to the worst case (the action's nodes, a literal `new[] { 1, ..., 32 }`) that
+`break`s when done; recursion is a list used as a stack; a helper is inlined.
+
+**Service Studio refuses every apply, read-only ones too, after 20 saving applies without a merge** (`Too many unmerged changes`).
+From the 15th, `run_log` adds to each apply's result how many are left: do the reads the merge still needs (`dump-refresh` of the
+changed units, `gen-node-check`, `leak-check`) before the 20th, put the remaining fixes into as few applies as possible, and merge.
+Read-only applies do not count; the count starts again at each merge and at each new edit session.
+
 ## Unresolved asset reference: worked example
 
 **Worked example (illustrative, not the only case) — a theme stylesheet that references an image by a path
@@ -29,7 +46,7 @@ predates that feature — it is **not** a defect in your edit and not a reason t
 - Do not ask the user to upgrade Service Studio; continue with `IconLibrary = null`. Mention it once in § 9 as
   a tooling note.
 
-## Field-tested edit mechanics (from real runs)
+## Field-tested edit mechanics
 
 - **Lambdas may call ONLY the OutSystems Model API.** `applyModelApiCode` enforces an allowlist: a
   `System.*` / `Microsoft.*` root, reflection *pivots* (`.Assembly` / `.Module` access, enumerating
@@ -89,6 +106,11 @@ predates that feature — it is **not** a defect in your edit and not a reason t
   **pre-fix baseline**. Re-validate to confirm you're back to the original error set, then **reapply every
   change** — you can consolidate all the now-understood edits into a **single final lambda** targeting the
   original structure.
+- **`Copy` crashes the runner on some widgets: rebuild them instead.** On Service Studio 11.55.103 an apply that calls `Copy` on a
+  Table Records widget, or on the widgets of a columns placeholder, ends with `Unrecoverable Exception` and saves nothing (six crashes
+  in one run while moving a stand-in's content; `Copy` of a Tabs header item worked). Do not bisect it again: create the widgets with
+  `CreateWidget` where they belong and set their texts, values, bindings and styles from the unit's dump
+  (`dependency-mappings.md` → "Rewiring a block stand-in").
 - **Find nodes by `Name` or position, not by `.ToString()` of the node/widget.** `IAssignment.Variable.ToString()` / `IExpression.ToString()` can return the **type name**
   (`ServiceStudio.Expressions.AbstractExpression`), so a substring match finds nothing or corrupts the rewrite
   (symptom: `Can't identify 'ServiceStudio'`; see `topics/state-variables.md`); where a stored value's own

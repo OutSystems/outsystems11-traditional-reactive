@@ -4,7 +4,7 @@ visual-packet, the kind rules for UI-fidelity returns, and drive.js's pure diff 
 Run from the skill folder:  python -m unittest discover -s tests
 Every case runs the real scripts as subprocesses against a throw-away project folder; drive.js is never run against an app.
 """
-import json, os, shutil, subprocess, tempfile, unittest
+import json, os, shutil, subprocess, tempfile, time, unittest
 from pathlib import Path
 
 from test_run_rules import SKILL_DIR, Project, tool
@@ -149,6 +149,92 @@ class VisualPacket(Project):
         self.assertEqual(login["screenshots"][0]["reactive"], "/s/a-r.png")
         self.assertTrue(login["traditionalDumpPath"].endswith("Login.txt"))
         self.assertTrue(any(f.endswith("ui-fidelity.md") for f in pk["ruleFiles"]))
+
+    def test_a_later_round_carries_the_earlier_findings_and_what_the_manager_did(self):
+        c, r, err = self.build()
+        self.assertNotIn("priorFindings", json.loads(Path(r["packets"][0]).read_text()))      # the first round has none
+        rd = self.run_ / "returns"; rd.mkdir(exist_ok=True)
+        f1 = {"unit": "Login", "kind": "parity", "group": "VD1", "closesErrors": ["look:Login", "vis:Login:idle:size:id:pw"],
+              "defect": "The password input is 193 px wide, the user name 99 px", "proposedEdit": {"modelApiLambda": "eSpace => { }"}}
+        f2 = {"unit": "Home", "kind": "parity", "group": "VD2", "closesErrors": ["look:Home"], "defect": "Rows are white",
+              "proposedEdit": {"css": ".x { }"}}
+        (rd / "t2r-ui-fidelity-analyst-a1.json").write_text(json.dumps({"findings": [f1, f2, {**f1, "kind": "polish"}]}))
+        time.sleep(0.05)
+        (rd / "t2r-ui-fidelity-analyst-a2.json").write_text(json.dumps({"findings": [{**f1, "defect": "The password input is 193 px wide, the user name 99 px!"}]}))
+        (self.run_ / "changelog.md").write_text("fixed: Login \u2014 Input_Password style ThemeGrid_Width4\n"
+                                                "needs-user: Other \u2014 not this one\n", encoding="utf-8")
+        self.diff.write_text(json.dumps({**DIFF, "trialCss": {"sha256": "ab", "bytes": 4}}))   # the run's one later packet: the CSS trial
+        c, r, err = self.build()
+        self.assertEqual((c, r["priorFindings"]), (0, 2), err)
+        pk = json.loads(Path(r["packets"][0]).read_text())
+        by = {x["unit"]: x for x in pk["priorFindings"]}
+        self.assertEqual(by["Login"]["round"], 2)                                              # the newest round's copy, once
+        self.assertEqual(by["Login"]["managerSaid"], ["fixed: Login \u2014 Input_Password style ThemeGrid_Width4"])
+        self.assertEqual(by["Login"]["proposed"], ["modelApiLambda"])
+        self.assertEqual((by["Home"]["round"], by["Home"]["managerSaid"], by["Home"]["proposed"]), (1, ["nothing logged yet"], ["css"]))
+        self.assertIn("repeatOf", pk["note"])
+
+    def test_one_ui_fidelity_round_and_one_css_trial_per_run(self):
+        # a real run spent a second and a third round (about 25 minutes) on pixel polish the first round had already listed
+        self.assertEqual(self.build()[0], 0)
+        rd = self.run_ / "returns"; rd.mkdir(exist_ok=True)
+        (rd / "t2r-ui-fidelity-analyst-a1.json").write_text(json.dumps({"findings": [
+            {"unit": "Home", "kind": "parity", "proposedEdit": {"css": ".x { margin: 0; }"}}]}))
+        c, _, err = self.build()
+        self.assertEqual(c, 2)
+        self.assertIn("one UI-fidelity round per run", err)
+        self.diff.write_text(json.dumps({**DIFF, "trialCss": {"sha256": "ab", "bytes": 4}}))
+        self.assertEqual(self.build()[0], 0)                       # the trial's capture is packed
+        self.assertEqual(self.build()[0], 0)                       # packed again (same capture): still one trial
+        self.assertEqual(len((self.run_ / "trial" / "tried.jsonl").read_text().splitlines()), 1)
+        other = self.run_ / "visual-diff-2.json"; other.write_text(self.diff.read_text())
+        c, _, err = tool(self.root, "visual-packet", "--run-dir", self.run_, "--visual-diff", other, "--reactive-dumps",
+                         self.run_ / "dumps" / "reactive", "--traditional-dumps", self.run_ / "dumps" / "traditional", "--module", "M",
+                         "--traditional", "T", "--skill-dir", SKILL_DIR)
+        self.assertEqual(c, 2)
+        self.assertIn("one CSS trial", err)
+        # collect-css: the first round's return is older than the trial (no second trial); the judgement gives kept.css
+        c, _, err = tool(self.root, "collect-css", "--run-dir", self.run_, "--return", rd / "t2r-ui-fidelity-analyst-a1.json")
+        self.assertEqual(c, 2)
+        self.assertIn("no second trial", err)
+        time.sleep(0.05)
+        (rd / "t2r-ui-fidelity-analyst-a2.json").write_text(json.dumps({"findings": [
+            {"unit": "Home", "kind": "parity", "proposedEdit": {"css": ".x { margin: 0; }"}}]}))
+        c, r, err = tool(self.root, "collect-css", "--run-dir", self.run_)
+        self.assertEqual((c, Path(r["wrote"]).name, r["kept"]), (0, "kept.css", True), err)
+
+    def test_the_rounds_open_steps_are_work_keys(self):
+        _sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+        import visual_parity, style_block
+        rd = self.run_ / "returns"; rd.mkdir(exist_ok=True)
+        self.assertEqual(visual_parity.fidelity_work(self.run_), [])                          # no round yet
+        css = {"unit": "Home", "kind": "parity", "proposedEdit": {"css": ".x { margin: 0; }"}}
+        (rd / "t2r-ui-fidelity-analyst-a1.json").write_text(json.dumps({"findings": [css]}))
+        self.assertEqual(visual_parity.fidelity_work(self.run_), ["work:css-trial"])
+        td = self.run_ / "trial"; td.mkdir()
+        (td / "tried.jsonl").write_text(json.dumps({"at": time.time() + 1}) + "\n")
+        self.assertEqual(visual_parity.fidelity_work(self.run_), ["work:css-judgement"])
+        time.sleep(1.1)
+        (rd / "t2r-ui-fidelity-analyst-a2.json").write_text(json.dumps({"findings": [css]}))
+        self.assertEqual(visual_parity.fidelity_work(self.run_), ["work:css-apply"])
+        ad = self.run_ / "applies"; ad.mkdir()
+        time.sleep(0.05)
+        (ad / "1.json").write_text(json.dumps({"input": {"code": style_block.build("T2RStyles", [("Common", "Layout")], ".x { margin: 0; }")}}))
+        self.assertEqual(visual_parity.fidelity_work(self.run_), [])
+        (rd / "t2r-ui-fidelity-analyst-a2.json").write_text(json.dumps({"findings": []}))   # the judgement kept nothing: nothing to apply
+        (ad / "1.json").unlink()
+        self.assertEqual(visual_parity.fidelity_work(self.run_), [])
+
+    def test_images_of_a_moved_output_folder_are_found_next_to_visual_diff(self):
+        # a tester renamed its first output folder before a second run: the absolute paths in visual-diff.json named a folder that
+        # no longer existed, and the analyst's reads failed
+        (self.run_ / "a-r.png").write_bytes(b"png")                     # moved next to visual-diff.json; a-t.png is gone for good
+        c, r, err = self.build()
+        self.assertEqual((c, r.get("relocatedImages")), (0, 1), err)
+        pk = json.loads(Path(r["packets"][0]).read_text())
+        shot = next(u for u in pk["units"] if u["name"] == "Login")["screenshots"][0]
+        self.assertEqual((Path(shot["reactive"]), shot["traditional"]), (self.run_ / "a-r.png", "/s/a-t.png"))
+        self.assertIn("imagesRelocated", pk)
 
     def test_a_later_pass_takes_only_the_ui_touched_screens(self):
         (self.run_ / "changed.json").write_text(json.dumps({"uiTouched": ["Home"]}))
@@ -487,8 +573,10 @@ class DriveHelpers(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home:
             env = {**os.environ, "HOME": home, "USERPROFILE": home, "CLAUDE_PROJECT_DIR": home}
             env.pop("T2R_OUT", None)
-            r = subprocess.run([NODE, "-e", f"const d = require({json.dumps(str(DRIVE))});\nconsole.log(JSON.stringify(({body})(d)));"],
-                               capture_output=True, text=True, env=env, cwd=home)
+            # a script file, not `node -e`: the Volta shim keeps only the first line of a multi-line -e script
+            script = Path(home) / "t2r_helper_test.js"
+            script.write_text(f"const d = require({json.dumps(str(DRIVE))});\nconsole.log(JSON.stringify(({body})(d)));\n", encoding="utf-8")
+            r = subprocess.run([NODE, str(script)], capture_output=True, text=True, env=env, cwd=home)
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout.strip().splitlines()[-1])
 
@@ -716,8 +804,10 @@ class DriveHelpers(unittest.TestCase):
             (run_of(Path(home)) / "runtime-target.json").write_text(json.dumps(target), encoding="utf-8")
             env = {**os.environ, "HOME": home, "USERPROFILE": home, "CLAUDE_PROJECT_DIR": home}
             env.pop("T2R_OUT", None)
-            r = subprocess.run([NODE, "-e", f"const d = require({json.dumps(str(DRIVE))});\nconsole.log(JSON.stringify(({body})(d)));"],
-                               capture_output=True, text=True, env=env, cwd=home)
+            # a script file, not `node -e`: the Volta shim keeps only the first line of a multi-line -e script
+            script = Path(home) / "t2r_helper_test.js"
+            script.write_text(f"const d = require({json.dumps(str(DRIVE))});\nconsole.log(JSON.stringify(({body})(d)));\n", encoding="utf-8")
+            r = subprocess.run([NODE, str(script)], capture_output=True, text=True, env=env, cwd=home)
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout.strip().splitlines()[-1])
 

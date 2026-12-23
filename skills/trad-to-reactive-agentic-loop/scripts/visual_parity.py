@@ -14,7 +14,7 @@
                     <run>/theme-reads/<side>/ (no lambda: the sandbox refuses the reflection a theme read would need)
   split-themes      those saved reads -> <run>/themes/<reactive|traditional>/<Theme>.css and (Reactive) migration-blocks.json
 """
-import json, re
+import json, re, time
 from pathlib import Path
 
 import t2r_extra as X
@@ -46,7 +46,7 @@ DESTINATION = re.compile(r"^(\s*)PlaceholderArgument placeholder=Destination\s*$
 def _empty_destination(ws, k, ind):
     """True when the block instance on line k (indent `ind`) has a Destination placeholder with nothing in it: a Reactive Popup_Editor
     opens what its Destination holds (the link to the popup screen), so an empty one opens nothing and the link opens the screen as a
-    page (seen in a real run: popup-check said "ok" for that popup because another editor of the screen was wired)."""
+    page (otherwise popup-check says "ok" for that popup because another editor of the screen is wired)."""
     for j in range(k + 1, len(ws)):
         l = ws[j]
         if l.strip() and len(l) - len(l.lstrip()) <= ind:
@@ -223,6 +223,50 @@ def ui_extras(run):
 
 # ------------------------------------------------------------------ visual-packet
 MAX_ERRORS = 40
+MAX_PRIOR = 40
+DECISION_TAGS = ("fixed", "left", "needs-user", "contested", "user-accepted", "parity", "check-bug")
+
+
+def prior_findings(run):
+    """What earlier UI-fidelity rounds of this run reported, and what the change log says the manager did about each: one entry per
+    finding, newest round first, the same unit and defect only once. Without it each round diagnosed the same differences again (in one
+    run about half of the second and third rounds' findings repeated the first round's, at five to nine minutes a round)."""
+    run = Path(run)
+    rets = sorted((run / "returns").glob("t2r-ui-fidelity-analyst-*.json"), key=lambda q: q.stat().st_mtime) if (run / "returns").is_dir() else []
+    if not rets:
+        return []
+    try:
+        import run_docs
+        lines = [(t, x) for t, x in run_docs.tagged(run) if t in DECISION_TAGS]
+    except Exception:
+        lines = []
+
+    def said(unit, closes):
+        names = {str(unit).lower()} | {str(c).lower() for c in closes}
+        out = []
+        for t, x in lines:
+            key = re.split(r"\s+(?:\u2014|-{1,2})\s+", x, maxsplit=1)[0]
+            if names & {k.strip().lower() for k in key.split(",")}:
+                out.append(f"{t}: {x}"[:220])
+        return out[-3:]
+    res, seen = [], set()
+    for rnd in range(len(rets), 0, -1):
+        v = X.read_json(rets[rnd - 1])
+        for f in (v.get("findings") if isinstance(v, dict) and isinstance(v.get("findings"), list) else []):
+            if not isinstance(f, dict) or f.get("kind") != "parity" or not isinstance(f.get("unit"), str):
+                continue
+            k = (f["unit"].lower(), re.sub(r"\W+", " ", str(f.get("defect") or "")).strip().lower()[:80])
+            if k in seen:
+                continue
+            seen.add(k)
+            pe = f.get("proposedEdit") if isinstance(f.get("proposedEdit"), dict) else {}
+            closes = [c for c in f.get("closesErrors") or [] if isinstance(c, str)]
+            res.append({"round": rnd, "unit": f["unit"], "defect": str(f.get("defect") or "")[:240], "closesErrors": closes[:6],
+                        "proposed": [x for x in ("css", "modelApiLambda") if isinstance(pe.get(x), str) and pe[x].strip()],
+                        "managerSaid": said(f["unit"], closes) or ["nothing logged yet"]})
+            if len(res) >= MAX_PRIOR:
+                return res
+    return res
 
 
 # Where the fix of a flag usually lies, beyond ui-fidelity.md: the triggered states (a failed sign-in, required-field validation, the
@@ -282,7 +326,7 @@ POPUP_FLAGS = {"popup-vs-page", "popup-geometry"}
 def _open_look_errors(s, caps, lookshare):
     """One `look:<Screen>:<state>` error per opened state (a popup or link the capture opened) that differs: more of it than lookShare,
     or a popup flag (opened as a page, or placed or sized otherwise). The screen's own look error covers its idle view only; an opened
-    popup is a view of its own (seen in a real run: a popup 28% different, opened at the top of the page, reviewed by no one)."""
+    popup is a view of its own (otherwise a popup that differs a lot, or opens at the top of the page, is reviewed by no one)."""
     res = []
     for c in caps:
         st = str(c.get("state") or "")
@@ -396,7 +440,7 @@ def fidelity_reasons(findings, css_danger=None):
 
 
 # A visible difference is not explained by an item being known: a converter stand-in, a leftover or a known-open completeness gap is
-# a cause to fix (seen in a real run: the chart format difference was left open twice as "knownOpen", and the user found it).
+# a cause to fix (otherwise a difference such as a chart format can stay open as "knownOpen" until the user finds it).
 KNOWN_ONLY = re.compile(r"\bknown[ _-]?open\b|\bknown (?:gap|issue)s?\b|\bleftovers?\b|\bstand-?ins?\b|\bmock(?:ed|s)?\b|"
                         r"\bcompleteness[ -]gaps?\b|\bout of (?:this )?scope\b|\bnot (?:in|my) scope\b", re.I)
 
@@ -415,6 +459,99 @@ def fidelity_open_reasons(ret):
                       "finding with its CSS or lambda: a stand-in or a dropped chart or widget argument is replaced as the Traditional "
                       "widget behaves), or leave the error open only with what in the screenshots shows the capture is wrong")
     return rs
+
+
+FIDELITY = "t2r-ui-fidelity-analyst"
+WORK_PREFIX = "work:"   # a step of the one UI-fidelity round still to run: fixable_open lists it; needs-user never parks it
+
+
+def fidelity_returns(run):
+    """[(mtime, path, return)] of the UI-fidelity analyst's hook-saved returns, oldest first (unparsed ones left out)."""
+    rd = Path(run) / "returns"
+    res = []
+    for q in rd.glob("*.json") if rd.is_dir() else []:
+        if q.name.startswith(".") or q.name.startswith("launch-"):
+            continue
+        try:
+            v = json.loads(q.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        typ = str(v.get("agentType") or q.stem) if isinstance(v, dict) else ""
+        if FIDELITY in typ and v.get("unparsed") is not True:
+            res.append((q.stat().st_mtime, q, v))
+    return sorted(res, key=lambda r: r[0])
+
+
+def css_findings(ret):
+    """The parity findings of a return that propose CSS (proposedEdit.css)."""
+    fs = ret.get("findings") if isinstance(ret, dict) and isinstance(ret.get("findings"), list) else []
+    return [f for f in fs if isinstance(f, dict) and f.get("kind") == "parity" and isinstance(f.get("proposedEdit"), dict)
+            and isinstance(f["proposedEdit"].get("css"), str) and f["proposedEdit"]["css"].strip()]
+
+
+def tried_times(run):
+    """When visual-packet packed each css-trial capture (trial/tried.jsonl)."""
+    res = []
+    try:
+        for line in (Path(run) / "trial" / "tried.jsonl").read_text(encoding="utf-8").splitlines():
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(r, dict) and isinstance(r.get("at"), (int, float)):
+                res.append(r["at"])
+    except OSError:
+        pass
+    return res
+
+
+def style_applied_after(run, t):
+    """Whether a style-only block (the lambda `gen-css --layout` builds) was applied after time t."""
+    import style_block
+    ad = Path(run) / "applies"
+    for q in ad.glob("*.json") if ad.is_dir() else []:
+        if q.stat().st_mtime <= t:
+            continue
+        try:
+            d = json.loads(q.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        code = (d.get("input") or {}).get("code") if isinstance(d, dict) and isinstance(d.get("input"), dict) else None
+        if style_block.parse(code):
+            return True
+    return False
+
+
+def fidelity_work(run):
+    """The steps of the run's one UI-fidelity round that are still to run, as `work:` keys (t2r_tools.fixable_open adds them, so the
+    Stop hook and end-run hold the run while one is open; needs-user refuses them, only `end-run --accept-open` with the user's
+    approval leaves them). One round per run: the analyst reads the paired capture after the first publish; its widget and layout
+    fixes go in (the merge gate holds the next merge on each, work:fidelity-fixes until then); its CSS gets one in-page trial
+    (work:css-trial), the analyst judges that trial once (work:css-judgement), and the CSS it keeps goes in as one style-only block
+    (work:css-apply). What still differs after that is a `left:` line and § 9 lists it. Parking CSS findings without a trial hands
+    the user differences the run could have tried itself."""
+    rets = fidelity_returns(run)
+    if not rets:
+        return []
+    keys = []
+    first_t, _, first = rets[0]
+    if css_findings(first):
+        tried = [t for t in tried_times(run) if t > first_t]
+        if not tried:
+            keys.append(WORK_PREFIX + "css-trial")
+        else:
+            judged = [r for r in rets if r[0] > max(tried)]
+            if not judged:
+                keys.append(WORK_PREFIX + "css-judgement")
+            elif css_findings(judged[-1][2]) and not style_applied_after(run, judged[-1][0]):
+                keys.append(WORK_PREFIX + "css-apply")
+    try:
+        import t2r_extra
+        if any(str(f.get("return", "")).startswith(FIDELITY) for f in t2r_extra.open_findings(run)):
+            keys.append(WORK_PREFIX + "fidelity-fixes")
+    except Exception:
+        pass
+    return keys
 
 
 def collect_css(run, ret_path=None):
@@ -452,12 +589,24 @@ def cmd_collect_css(a):
         X.bad(f"the proposed CSS loads or runs something ({d}): check-analyst refuses it; ask the analyst again")
     td = Path(a.run_dir) / "trial"
     td.mkdir(parents=True, exist_ok=True)
+    tried = tried_times(a.run_dir)
+    if tried:   # one CSS trial per run: after it, only the CSS the analyst's judgement of that trial kept goes in
+        if Path(src).stat().st_mtime <= max(tried):
+            X.bad(f"the run's one CSS trial was already taken (trial/tried.jsonl) and {Path(src).name} is older than it: collect the "
+                  "CSS from the analyst's judgement of the trial (--return <that return>); there is no second trial")
+        p = td / "kept.css"
+        p.write_text(text, encoding="utf-8")
+        X.out({"wrote": str(p), "kept": True, "findings": used, "from": src,
+               "next": f"one style-only block: `gen-css --layout <Flow>\\<LayoutBlock> --css-file {p}` with the batch's other fixes, one "
+                       "merge and one publish; what still differs is a `left: <unit> — <what still differs> (after the CSS trial)` line"})
+        return
     n = len(list(td.glob("candidate-*.css"))) + 1
     p = td / f"candidate-{n}.css"
     p.write_text(text, encoding="utf-8")
     X.out({"wrote": str(p), "trial": n, "findings": used, "from": src,
-           "next": f"the runtime tester runs the paired capture with T2R_TRY_CSS={p} on the screens of these findings; then visual-packet "
-                   "on that capture (the packet says it is a trial) and the analyst keeps the CSS that closed its errors"})
+           "next": f"the runtime tester runs the paired capture with T2R_TRY_CSS={p} on the screens of these findings (the run's one "
+                   "CSS trial); then visual-packet on that capture (the packet says it is a trial) and the analyst keeps the CSS that "
+                   "closed its errors and drops the rest"})
 
 
 # ------------------------------------------------------------------ visual-screens
@@ -517,7 +666,7 @@ def capture_problems(diff, spec):
     """What the paired capture could not see, as {key: reason}, for check-runtime (a `visual:capture:` key keeps the pass open until a
     capture sees it): an opener whose click failed on either side, a capture that stopped on a screen or on the sign-in page, and a
     popup screen with mandatory inputs (visual-screens `inputs`) seen only by its bare URL: no opener of it worked and no path gave the
-    inputs, so both sides showed an empty screen and "matched" (seen in a real run). A capture that is the sign-in page is never
+    inputs, so both sides would show an empty screen and "match". A capture that is the sign-in page is never
     compared, so it counts as not seen."""
     res = {}
     screens = {s.get("name"): s for s in (diff or {}).get("screens") or [] if isinstance(s, dict)}
@@ -566,11 +715,62 @@ def cmd_visual_screens(a):
            "opens": sum(len(e.get("open", [])) for e in res), **({} if pc.is_file() else {"note": "no popup-check.json: no popup is opened"})})
 
 
+def relocate_images(diff, vd_path):
+    """drive.js writes every image of the capture next to visual-diff.json (<T2R_OUT>/visual/) and records absolute paths. A tester that
+    moved its output folder (a second run into the same T2R_OUT, after renaming the first) left those paths dead, and the UI-fidelity
+    analyst's reads failed. Each image path that does not exist is replaced, in place, by the file of the same name next to
+    visual-diff.json when that one exists. Returns how many were replaced."""
+    here = Path(vd_path).resolve().parent
+    moved = 0
+
+    def fix(v):
+        nonlocal moved
+        if isinstance(v, dict):
+            for k, x in v.items():
+                v[k] = fix(x)
+        elif isinstance(v, list):
+            for i, x in enumerate(v):
+                v[i] = fix(x)
+        elif isinstance(v, str) and v.lower().endswith(".png"):
+            try:
+                if not Path(v).is_file():
+                    alt = here / Path(v.replace("\\", "/")).name
+                    if alt.is_file():
+                        moved += 1
+                        return str(alt)
+            except OSError:
+                pass
+        return v
+    fix(diff)
+    return moved
+
+
 def cmd_visual_packet(a):
     run = Path(a.run_dir)
     diff = X.jload(a.visual_diff, "visual-diff.json")
     if not isinstance(diff, dict) or diff.get("blocked"):
         X.bad(f"visual-diff.json is blocked or empty: {diff.get('blocked') if isinstance(diff, dict) else diff!r}")
+    relocated = relocate_images(diff, a.visual_diff)
+    trial = isinstance(diff.get("trialCss"), dict)
+    if not trial and fidelity_returns(run):
+        X.bad("one UI-fidelity round per run: the analyst already read this run's paired capture (returns/). A later capture is "
+              "not analysed again: its CSS goes through the run's one CSS trial (collect-css), and what still differs after that "
+              "is a `left:` line that § 9 lists")
+    prior = prior_findings(run)
+    if trial:   # a css-trial capture: the apply guard lets a style block in once one was packed
+        td = run / "trial"
+        td.mkdir(parents=True, exist_ok=True)
+        try:
+            seen = [json.loads(l) for l in (td / "tried.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+        except (OSError, ValueError):
+            seen = []
+        same = [r for r in seen if isinstance(r, dict) and r.get("visualDiff") == str(a.visual_diff)]
+        if seen and not same:
+            X.bad("the run's one CSS trial was already packed (trial/tried.jsonl): there is no second trial. Apply the CSS the "
+                  "analyst's judgement kept (collect-css on that return writes trial/kept.css), and log what still differs as `left:`")
+        if not same:
+            with open(td / "tried.jsonl", "a", encoding="utf-8") as f:
+                f.write(json.dumps({"at": round(time.time(), 3), "sha256": diff["trialCss"].get("sha256"), "visualDiff": str(a.visual_diff)}) + "\n")
     rpaths = _ui_paths(a.reactive_dumps)
     tpaths = _ui_paths(a.traditional_dumps)
     names = [s.get("name") for s in diff.get("screens") or [] if isinstance(s, dict) and isinstance(s.get("name"), str)]
@@ -603,6 +803,9 @@ def cmd_visual_packet(a):
     pk = {"role": "ui-fidelity", "moduleName": a.module, "traditionalModule": a.traditional, "units": [entry(u) for u in picked],
           "ruleFiles": rules, "validation": [], "helperResults": [], "knownOpen": X.known_open(run), "reviewApplies": [], "triage": True,
           "visualDiff": str(Path(a.visual_diff).resolve()), "errorGroups": groups, **ui_extras(run),
+          **({"priorFindings": prior} if prior else {}),
+          **({"imagesRelocated": f"{relocated} image path(s) of visual-diff.json named a folder that was moved; the paths here point "
+                                 "to the files next to visual-diff.json: use these, not the ones in visual-diff.json"} if relocated else {}),
           **({"trial": {"css": diff["trialCss"], "candidates": sorted(str(q) for q in (run / "trial").glob("candidate-*.css"))}}
              if isinstance(diff.get("trialCss"), dict) else {}),
           "note": ("Each error is a difference the paired capture measured between the Traditional and the Reactive screen (visual-diff.json). "
@@ -611,13 +814,22 @@ def cmd_visual_packet(a):
                    "toggle or larger controls at 1366x768 is a difference to fix (topics/widget-mapping.md, Migration reference modules: "
                    "DeviceDetection), never an expected OutSystems UI difference. Every parity finding carries the lambda that fixes it "
                    "(check-analyst fails one without a lambda or a proposedEdit.noLambda reason).")
-                  + (" This capture is a CSS trial (`trial`): the Reactive pages carried the CSS of your last return. Keep in proposedEdit.css "
-                     "the CSS whose errors are gone, change the CSS whose errors remain, and list what still differs." if isinstance(diff.get("trialCss"), dict) else "")}
+                  + (" `priorFindings` is what earlier rounds reported and what the manager logged about each (`managerSaid`). Do not "
+                     "diagnose those differences again. Still there although `managerSaid` has a `fixed:` line: report it with `repeatOf: "
+                     "<round>` and what the fix did not change (a new cause only when the screenshots show one). Any other line, or `nothing "
+                     "logged yet` (the fix waits for a CSS trial or the next batch, or the manager parked it): close its errors with the "
+                     "earlier finding as it was (same unit, defect and proposedEdit, `repeatOf: <round>`), with no new diagnosis. Spend the "
+                     "round on differences that are new or that a fix made worse." if prior else "")
+                  + (" This capture is the run's one CSS trial (`trial`): the Reactive pages carried the CSS of your last return. Keep in "
+                     "proposedEdit.css, unchanged, the CSS whose errors are gone, and drop the CSS whose errors remain: there is no second "
+                     "trial, so a changed rule would go in untried. List what still differs in openErrors, with no new diagnosis."
+                     if trial else "")}
     p = run / "packet-ui-fidelity.json"
     X.archive_packet(run, p)
     p.write_text(json.dumps(pk, indent=1), encoding="utf-8")
     X.out({"role": "ui-fidelity", "packets": [str(p)], "units": len(picked), "groups": len(groups),
-           "errors": sum(len(g["errors"]) for g in groups), **({"sweep": sweep} if sweep else {})})
+           "errors": sum(len(g["errors"]) for g in groups), **({"sweep": sweep} if sweep else {}),
+           **({"relocatedImages": relocated} if relocated else {}), **({"priorFindings": len(prior)} if prior else {})})
 
 
 # ------------------------------------------------------------------ themes and migration blocks

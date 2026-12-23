@@ -20,7 +20,7 @@ question asks (SKILL.md § 1 step 6); § 2 then runs again and rewires them.
   needs another one does not merge for it (the merge gate refuses a merge before the round is audited, and every merge counts toward
   the cap): it logs `dependency: <producer>.<element> needed`, and after the round's § 6 merge and § 7 publish it runs
   `endOmlEditSession`, adds, and runs `startOmlEditSession` again (a new working copy is taken, so the added references are in it).
-- `status: blocked` means the user has not granted Service Studio's write permission for it, and a call Claude Code's permission mode
+- `status: blocked` means the user has not granted Service Studio's write permission for it, and a call the agent runtime's permission mode
   refuses (a deny or ask rule in settings, or no allow rule once the turn that started the skill is over: SKILL.md § 0, Permissions;
   `permissions-check` lists the tool) is the same case. Do not work around it (never by
   another route to the same reference): log `dependency: <producer>.<element> not added (permission not granted)`, keep the stand-in
@@ -85,6 +85,10 @@ question asks (SKILL.md § 1 step 6); § 2 then runs again and rewires them.
 - **A placeholder with the same name but another meaning swaps its content** (a tooltip's trigger and its text). Detect it from the
   placeholders' descriptions; rebuild the contents in the right placeholders (create the same widgets again, copy the texts and the click
   destinations) instead of keeping the retargeted ones.
+- **Move content by rebuilding it, never with `Copy`.** On Service Studio 11.55.103, `Copy` of a Table Records widget, and of the
+  widgets in a columns placeholder, crashes the runner (`Unrecoverable Exception`, nothing saved); one run spent six crashing applies
+  finding that out. Create the widgets again with `CreateWidget` in the target placeholder and set their texts, values, bindings and
+  styles from the unit's dump (`model-api-mechanics.md` → "`Copy` crashes the runner").
 - A pattern that **enhanced a native widget next to it** (a Traditional dropdown or date input found by id) has no counterpart: the native
   widget is the replacement. Delete the stand-in instance only, fix the variable's type (below), and keep the widget.
 - A stand-in's **argument typed with the library's static entity** (orientation, position, trigger) must use the Reactive library's entity:

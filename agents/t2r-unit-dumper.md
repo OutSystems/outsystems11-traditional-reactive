@@ -5,7 +5,22 @@ description: >-
   Service Studio MCP, one at a time, and saves each as a text file for the analysts. Reads only; never changes a module. Use only when
   that skill's manager dispatches it.
 tools: Read, Write, mcp__servicestudio__getServerAction, mcp__servicestudio__getClientAction, mcp__servicestudio__getScreen, mcp__servicestudio__getWebBlock
-model: haiku
+model: inherit
+hooks:
+  PostToolUse:
+    # every call this agent makes goes to <run>/decision-log.jsonl under its name and id (decision_log.py), as the manager's do
+    - matcher: ".*"
+      hooks:
+        - type: command
+          shell: bash
+          command: 'for d in "$CLAUDE_PROJECT_DIR/.claude/skills" "$HOME/.claude/skills" "${CLAUDE_PLUGIN_ROOT:-/nonexistent}/skills"; do s="$d/trad-to-reactive-agentic-loop/scripts/hook.sh"; if [ -f "$s" ]; then bash "$s" decision_log || exit 0; exit 0; fi; done; exit 0'
+  PostToolUseFailure:
+    # every call this agent makes goes to <run>/decision-log.jsonl under its name and id (decision_log.py), as the manager's do
+    - matcher: ".*"
+      hooks:
+        - type: command
+          shell: bash
+          command: 'for d in "$CLAUDE_PROJECT_DIR/.claude/skills" "$HOME/.claude/skills" "${CLAUDE_PLUGIN_ROOT:-/nonexistent}/skills"; do s="$d/trad-to-reactive-agentic-loop/scripts/hook.sh"; if [ -f "$s" ]; then bash "$s" decision_log || exit 0; exit 0; fi; done; exit 0'
 ---
 
 You are the Unit dumper of the trad-to-reactive-agentic-loop skill. You copy unit text from Service Studio to disk so that the analysts, who have no MCP access, can read it. You change nothing in any module.

@@ -1,9 +1,16 @@
 # Converting a producer first (SKILL.md § 1, step 2a)
 
-A Traditional module that uses blocks, screens, actions or entities of a **producer** that has not been converted yet converts into a
-module full of the converter's mock stand-ins for that producer (`convert-to-reactive.md` → "A producer that is not converted").
-Converting the producer first avoids them. The skill finds those producers in the Traditional module's own references **before it
-creates anything**, and decides what to do with them before the one `convertToReactive` call.
+A Traditional module that uses the **UI** of a **producer** that has not been converted yet (its screens, web blocks, themes or images)
+converts into a module full of the converter's mock stand-ins for those elements (`convert-to-reactive.md` → "A producer that is not
+converted"). Converting the producer first avoids them. The skill finds those producers in the Traditional module's own references
+**before it creates anything**, and decides what to do with them before the one `convertToReactive` call.
+
+**Only UI makes a producer one to convert.** A Reactive module references a Traditional module's server actions, entities, static
+entities and structures directly, so a Traditional producer that supplies only those (a **server-side producer**) stays Traditional: it
+is never converted, never asked about and never a stand-in, and the converted module keeps its reference to it. This is the rule
+Service Studio's own conversion applies before it warns about producers that are not converted (a Traditional, non-extension
+reference, not a platform module, whose screens, web blocks, themes or images the module uses). Each one is logged `unattended: <name> kept as a Traditional producer — the module
+uses none of its UI`, so § 9 lists it under "Decisions taken for you".
 
 ## When this step runs
 
@@ -31,30 +38,40 @@ during this step:
 
 1. **`runQuery`** on the Traditional module: `Root { References { Name ModuleType Kind } }`. A candidate is a reference with
    `Kind: "eSpace"` and `ModuleType: "WebResponsive"` (the Model API's name for a Traditional Web module; a Reactive one is
-   `CrossDevice`). `Service`, `ReactiveLibrary`, `Mobile` and `Extension` references are never candidates.
-2. **`searchApps`** with each candidate's name and `moduleType: "Traditional"`, keeping the module whose name **equals** it exactly (a
+   `CrossDevice`). `Service`, `ReactiveLibrary`, `Mobile` and `Extension` references are never candidates, and neither are the
+   platform modules Service Studio never asks to convert: `(System)`, `Users`, `OutSystemsChartsWeb`, `RichWidgets`,
+   `OutSystemsUIWeb`, `ECT_Provider`, `EPA_Taskbox` and `PerformanceProbe`.
+2. **What the module uses of each candidate**: one read-only apply on the Traditional module (its edit session reads only, and is
+   ended before the conversion) with the lambda `t2r_tools gen-producer-usage` prints. It throws one line per reference, with its
+   verdict: `ui=` counts the module's uses of that producer's screens (links, buttons and destinations), web blocks (instances), themes
+   (the module's or a flow's) and images; `server:` counts the actions it calls and the entities and structures it imports; the
+   platform modules above are marked as never converted. A candidate with `ui=0` (`no UI used`) is a **server-side producer**, which
+   stays Traditional and does not take part (log `unattended: <name> kept as a Traditional producer — the module uses none of its
+   UI`). Only the candidates marked `UI used` go on to item 3.
+3. **`searchApps`** with each candidate's name and `moduleType: "Traditional"`, keeping the module whose name **equals** it exactly (a
    search matches by substring: `Dependency1` also returns `Dependency12`). A candidate it does not list (`(System)`, `Users`,
    `RichWidgets` and the other platform modules, a Forge component with no source) is one the skill cannot convert: it stays a
    stand-in, as today, and does not take part. When `searchApps` fails with `ENVIRONMENT_REQUIRED` (Service Studio is logged in to
    several environments) nobody can be asked: the step is skipped, as in "When this step runs", item 2.
-3. A candidate that **already has a Reactive counterpart** does not take part: a module of the producer plan that `t2r_tools
+4. A candidate that **already has a Reactive counterpart** does not take part: a module of the producer plan that `t2r_tools
    plan-status` lists under `published`, or a `Reactive` module `searchApps` finds under the candidate names of
    [`dependency-mappings.md`](dependency-mappings.md) ("Finding the replacement", "Any other library"). § 2 binds its stand-ins.
-4. What is left are the **producers that are not converted**. None: step 2b converts, with nothing to decide. Otherwise: "Which
-   producers take part", then "Deciding what to do with the producers".
+5. What is left are the **producers that are not converted**: Traditional modules whose UI the module uses, with no Reactive
+   counterpart. None: step 2b converts, with nothing to decide. Otherwise: "Which producers take part", then "Deciding what to do with
+   the producers".
 
 Never infer a producer from a module's name or from the user's words: the references say what a module uses (a name only finds the
-Reactive counterpart of a producer the references already show, item 3).
+Reactive counterpart of a producer the references already show, item 4). A producer the module takes only server actions, entities or
+structures from is not one to convert, however much it takes (item 2).
 
 ## Which producers take part
 
 Open a producer (`openModule`, key from `searchApps`) only when it is going to be read or converted; tell the user which module was
 opened, and close what was opened only to read it (`closeModule`; never a module the user opened).
 
-**What each module takes from each producer** is read with a read-only Model API call (a throw-probe on an edit session: for each
-reference found above, how many blocks, screens, server actions, structures and entities the module takes from it). On the module being
-converted it is an edit session that reads only, ended before the conversion. **What a producer itself uses** is read the same way, on
-the producer: its references ("Finding the producers") and the probe. Never from its conversion dialog. This is also how the question of
+**What each module takes from each producer** is the `gen-producer-usage` read of "Finding the producers", item 2 (its `ui=` and
+`server:` counts per reference). On the module being converted it is an edit session that reads only, ended before the conversion.
+**What a producer itself uses** is read the same way, on the producer: its references ("Finding the producers") and the same read. Never from its conversion dialog. This is also how the question of
 "warn and ask" names the order the skill would take: producers are opened to be read there too, then closed.
 
 ## Deciding what to do with the producers
@@ -69,10 +86,10 @@ part"). Never infer a producer, a chain or a cycle from a module's name, and nev
 2. Otherwise, **do the words leave the decisions to the skill?** A qualifier that asks for a finished result ("until it is fully
    done", "completely", "all the way", "end to end", "finish it", "fully working in Reactive") means: finish `<A>`, and decide what that
    takes without asking. It says nothing about producers or cycles. Then **decide from the modules**, after the probe ("Which
-   producers take part"): a producer `<A>` takes at least one block, screen, action, structure or entity from can only be replaced by its
-   own Reactive module, so `<A>` cannot be finished without it: **convert it first** ("Converting the producer first, decided by the
-   skill"). A producer `<A>` takes nothing from (a reference left over), or one the skill cannot convert: **convert `<A>` now**, with
-   `unattended: true` (its stand-ins, if any, are reported as usual).
+   producers take part"): a producer whose screens, web blocks, themes or images `<A>` uses can only be replaced by its own Reactive
+   module, so `<A>` cannot be finished without it: **convert it first** ("Converting the producer first, decided by the skill"). A
+   producer `<A>` uses no UI of (a server-side producer, or a reference left over) never takes part ("Finding the producers", item 2);
+   one the skill cannot convert: **convert `<A>` now**, with `unattended: true` (its stand-ins, if any, are reported as usual).
 3. Otherwise (a bare request: "convert A", "start converting A", "run the loop on A", "convert A and get it working", or statements
    that point opposite ways): **warn and ask**. Converting a module the user did not name is the dearer surprise. Never ask which
    reading the user meant.
@@ -134,7 +151,7 @@ order, as the plan line does.) Then do the next section.
    request (step 2's "named by the request"), as if the user had asked to convert it, and it is passed to every call by its own name
    or tab (the user's own module stays open, untouched). **A module that the plan lists is decided already**: when that producer check
    finds only modules the plan lists that it converts later (stand-ins for them, which is what breaks a cycle; one already `done` is
-   not found at all, "Finding the producers" item 3), step 2b converts the module as usual, the manager tells the user in one message,
+   not found at all, "Finding the producers" item 4), step 2b converts the module as usual, the manager tells the user in one message,
    logs `proceed by plan`, and neither asks nor converts them. After the conversion, a `done` module the new
    module still holds stand-ins for is bound to its Reactive version in the references step (§ 2), by the key `t2r_tools plan-status`
    lists for it under `published` (never by name: every conversion makes a new module). A module it finds that the plan

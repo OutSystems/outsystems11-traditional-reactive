@@ -367,11 +367,74 @@ class CheckRuntime(unittest.TestCase):
             res, ret, scr = self.setup(t, beh + many, beh + many, screens=["A"])
             self.assertIn("a later pass that ran 23 behaviors", notes())
 
-    def test_tester_claims_pass_script_failed(self):
+    def test_the_testers_verdicts_and_the_failed_responses_reach_the_manager(self):
         with tempfile.TemporaryDirectory() as t:
-            res, ret, scr = self.setup(t, [{"name": "login", "pass": False}], [{"name": "login", "pass": True}])
+            beh = [{"name": "login", "pass": True}, {"name": "screen:A:pie", "pass": False, "observed": "6 paths"},
+                   {"name": "screen:A:save", "pass": False}]
+            claimed = [{"name": "login", "pass": True}, {"name": "screen:A:pie", "pass": False, "verdict": "check-bug", "why": "3 slices shown"},
+                       {"name": "screen:A:save", "pass": False}]
+            res, ret, scr = self.setup(t, beh, claimed, failedResponses=[{"status": 404, "method": "GET", "url": "http://localhost/App/x.woff2"}])
+            c, r = self.cr(res, ret, scr)
+            self.assertEqual((c, r["verdict"]), (1, "fail"))
+            self.assertEqual(r["testerVerdicts"], [{"name": "screen:A:pie", "verdict": "check-bug", "why": "3 slices shown", "observed": "6 paths"},
+                                                   {"name": "screen:A:save", "verdict": "none"}])
+            self.assertEqual(r["failedResponses"], [{"status": 404, "method": "GET", "url": "http://localhost/App/x.woff2"}])
+            notes = " ".join(r["notes"])
+            self.assertIn("no verdict", notes)
+            self.assertIn("t2r_tools check-bug", notes)
+            self.assertIn("screen:A:pie", r["ledgerKeys"])     # a verdict is evidence, never a closed key
+
+    def test_tester_claims_pass_script_failed(self):
+        # a real run: the tester reported a re-check from another results file as the pass; the script's failure stands, the pass
+        # is still judged (not untrusted, which cost a whole repeated pass)
+        with tempfile.TemporaryDirectory() as t:
+            beh = [{"name": "login", "pass": True}, {"name": "screen:A:save", "pass": False}]
+            res, ret, scr = self.setup(t, beh, [{"name": "login", "pass": True},
+                                                {"name": "screen:A:save", "pass": True, "why": "re-check passed"}])
+            c, r = self.cr(res, ret, scr)
+            self.assertEqual((c, r["verdict"]), (1, "fail"))
+            self.assertEqual(r["failedBehaviors"], ["screen:A:save"])
+            self.assertIn("screen:A:save", r["ledgerKeys"])
+            self.assertIn("script's result stands", " ".join(r["notes"]))
+            self.assertEqual(r["testerVerdicts"], [{"name": "screen:A:save", "verdict": "none", "why": "re-check passed"}])
+
+    def test_tester_claims_failure_script_passed_is_untrusted(self):
+        with tempfile.TemporaryDirectory() as t:
+            beh = [{"name": "login", "pass": True}, {"name": "screen:A", "pass": True}]
+            res, ret, scr = self.setup(t, beh, [{"name": "login", "pass": True}, {"name": "screen:A", "pass": False}])
             c, r = self.cr(res, ret, scr)
             self.assertEqual((c, r["verdict"]), (2, "untrusted"))
+
+    def test_a_load_failure_the_traditional_app_has_too_is_inherited(self):
+        # a web font that answers 404 in both apps is the Traditional app's failure, not the conversion's
+        with tempfile.TemporaryDirectory() as t:
+            proj = Path(t) / "p"; rd = run_of(proj); rd.mkdir(parents=True)
+            env = {"CLAUDE_PROJECT_DIR": str(proj)}
+            font = "Failed to load resource: the server responded with a status of 404 () [https://h/App_Reactive/fonts/fa.woff2]"
+            other = "Failed to load resource: the server responded with a status of 404 () [https://h/App_Reactive/img/logo.png]"
+            beh = [{"name": "login", "pass": True}, {"name": "screen:A", "pass": True, "console": [font, other]}]
+            res, ret, scr = self.setup(t, beh, beh, consoleErrors=[font, other])
+            (Path(t) / "visual").mkdir()
+            (Path(t) / "visual" / "visual-diff.json").write_text(json.dumps(
+                {"screens": [], "traditionalFailedResponses": [{"status": 404, "url": "https://h/App/fonts/fa.woff2"}]}))
+            c, r = self.cr(res, ret, scr, env=env)
+            self.assertEqual(r["inheritedConsole"], [font])
+            self.assertEqual(r["consoleErrors"], [other])          # a path only the Reactive app fails stays a defect
+            self.assertIn("console:A", r["ledgerKeys"])
+            saved = json.loads((rd / "runtime-check.json").read_text())
+            self.assertEqual(saved["traditionalFailed"], ["404 fonts/fa.woff2"])
+            # a later pass with no paired capture still knows the path from runtime-check.json
+            (Path(t) / "visual" / "visual-diff.json").unlink()
+            beh2 = [{"name": "login", "pass": True}, {"name": "screen:A", "pass": True, "console": [font]}]
+            res, ret, scr = self.setup(t, beh2, beh2, consoleErrors=[font])
+            c, r = self.cr(res, ret, scr, env=env)
+            self.assertEqual((c, r["verdict"], r["ledgerKeys"]), (0, "pass", []))
+            # the same path answering 500 in the Reactive app is a new server error, not the inherited 404
+            err500 = font.replace("status of 404", "status of 500")
+            beh3 = [{"name": "login", "pass": True}, {"name": "screen:A", "pass": True, "console": [err500]}]
+            res, ret, scr = self.setup(t, beh3, beh3, consoleErrors=[err500])
+            c, r = self.cr(res, ret, scr, env=env)
+            self.assertIn("console:A", r["ledgerKeys"])
 
     def test_tester_omits_a_failure(self):
         with tempfile.TemporaryDirectory() as t:
@@ -389,7 +452,8 @@ class CheckRuntime(unittest.TestCase):
 
     def test_a_failed_login_does_not_hide_an_untrusted_return(self):
         with tempfile.TemporaryDirectory() as t:
-            res, ret, scr = self.setup(t, [{"name": "login", "pass": False}], [{"name": "login", "pass": True}])
+            res, ret, scr = self.setup(t, [{"name": "login", "pass": False}, {"name": "screen:A", "pass": True}],
+                                       [{"name": "login", "pass": False}, {"name": "screen:A", "pass": False}])
             self.assertEqual(self.cr(res, ret, scr)[1]["verdict"], "untrusted")
 
     def test_failures_with_only_role_errors_are_blocked_whatever_the_tester_claimed_about_login(self):
@@ -1434,6 +1498,19 @@ class EndRunOpenWork(unittest.TestCase):
         self.assertEqual((b["openKeys"], b["mergesLeft"]), (["screen:A", "U|R-1"], 3))
         self.assertIs(json.loads((self.run_dir / "module.json").read_text())["active"], True)
 
+    def test_an_unfinished_ui_fidelity_round_holds_the_run_and_cannot_be_parked(self):
+        # a real run parked eight CSS differences without the trial and ended with two merges unused
+        self.merges(2, [[], []])
+        (self.run_dir / "returns" / "t2r-ui-fidelity-analyst-f1.json").write_text(json.dumps({"agentType": "t2r-ui-fidelity-analyst",
+            "findings": [{"unit": "Home", "kind": "parity", "severity": "best-practice", "proposedEdit": {"css": ".x { margin: 0; }"}}]}))
+        c, b = self.end()
+        self.assertEqual((c, b["openKeys"]), (2, ["work:css-trial"]))
+        self.assertIn("UI-fidelity round", " ".join(b["reasons"]))
+        c, b = run("needs-user", "work:css-trial", "--reason", "the user decides", env=self.env, cwd=self.proj)
+        self.assertEqual(c, 2)                                          # a step of the round, not a decision
+        c, b = self.end("--accept-open", "the user stopped the run")      # only the user's end-run approval leaves it
+        self.assertEqual((c, b["ended"]), (0, True))
+
     def test_needs_user_polish_and_harness_keys_do_not_hold_the_run(self):
         (self.run_dir / "changelog.md").write_text("x\nneeds-user: U|R-1 — needs a new role, a redesign the user decides\nneeds-user: screen:A\n",
                                                    encoding="utf-8")   # the Write tool saves UTF-8; the default code page of Windows is not
@@ -1671,18 +1748,74 @@ class LedgerCommands(unittest.TestCase):
         c, b = self.t("ledger", "--append", "--keys-file", f)
         self.assertEqual((c, b["keys"]), (0, ["k1", "k2 with a space"]))
 
+    def runtime_passes(self, *passes):
+        (self.run_dir / "runtime-check.json").write_text(json.dumps({"verdict": "fail", "passes": list(passes)}))
+
+    def test_a_runtime_key_closes_only_when_a_newer_pass_tested_it_clean(self):
+        self.runtime_passes({"at": 1, "keys": ["console:Detail", "screen:List:sort"], "screens": ["Detail", "List"]})
+        (self.run_dir / "ledger.json").write_text(json.dumps({"history": [["console:Detail", "screen:List:sort", "unit:X"]],
+                                                              "entryTimes": [2]}))
+        c, b = self.t("ledger", "--append")
+        self.assertEqual(c, 0)
+        self.assertEqual(b["kept"], {"console:Detail": "not tested", "screen:List:sort": "not tested"})   # no pass since the entry
+        self.assertEqual(b["closed"], ["unit:X"])                                                          # not a runtime key
+        self.spend(3)
+        self.runtime_passes({"at": 1, "keys": ["console:Detail", "screen:List:sort"], "screens": ["Detail", "List"]},
+                            {"at": time.time() + 5, "keys": ["console:Detail"], "screens": ["Detail"]})
+        c, b = self.t("ledger", "--append")
+        self.assertEqual(b["kept"], {"console:Detail": "still failing", "screen:List:sort": "not tested"})
+        self.spend(4)
+        self.runtime_passes({"at": time.time() + 10, "keys": [], "screens": ["Detail", "List"]})
+        c, b = self.t("ledger", "--append")
+        self.assertNotIn("kept", b)
+        self.assertEqual(sorted(b["closed"]), ["console:Detail", "screen:List:sort"])                     # tested and clean
+
+    def test_check_bug_closes_only_a_key_the_tester_judged_a_wrong_check(self):
+        (self.run_dir / "ledger.json").write_text(json.dumps({"history": [["screen:Chart:pie", "screen:List:sort", "console:Detail"]]}))
+        (self.run_dir / "runtime-check.json").write_text(json.dumps({"verdict": "fail", "testerVerdicts": [
+            {"name": "screen:Chart:pie", "verdict": "check-bug", "observed": "6 paths, legend 3"},
+            {"name": "screen:List:sort", "verdict": "defect"}]}))
+        shot = self.proj / "pie.png"; shot.write_bytes(b"png")
+        why = ["--reason", "the pie shows 3 slices, as Traditional"]
+        self.assertEqual(self.t("check-bug", "screen:List:sort", "--evidence", shot, *why)[0], 2)       # the tester called it a defect
+        self.assertEqual(self.t("check-bug", "console:Detail", "--evidence", shot, *why)[0], 2)        # never the app's own error
+        self.assertEqual(self.t("check-bug", "screen:Chart:pie", "--evidence", self.proj / "none.png", *why)[0], 2)
+        self.assertEqual(self.t("check-bug", "screen:Chart:pie", "--evidence", shot, "--reason", " ")[0], 2)
+        self.assertFalse((self.run_dir / "changelog.md").exists())                                    # no refusal wrote anything
+        c, b = self.t("check-bug", "screen:Chart:pie", "--evidence", shot, *why)
+        self.assertEqual((c, b["confirmedByScreenshot"]), (0, "screen:Chart:pie"))
+        self.assertEqual(sorted(b["stillOpen"]), ["console:Detail", "screen:List:sort"])
+        log = (self.run_dir / "changelog.md").read_text(encoding="utf-8")
+        self.assertIn(f"check-bug: screen:Chart:pie \u2014 {shot.as_posix()}: the pie shows 3 slices", log)
+        _sys.path.insert(0, str(TOOL.parent))
+        import merge_gate
+        self.assertTrue(merge_gate.check_bug(log, "screen:Chart:pie"))
+        self.assertFalse(merge_gate.check_bug(log, "screen:Chart"))                                   # the exact key only
+        # a later pass that judges the same key a real defect reopens it: the old screenshot no longer closes it
+        (self.run_dir / "runtime-check.json").write_text(json.dumps({"verdict": "fail", "testerVerdicts": [
+            {"name": "screen:Chart:pie", "verdict": "defect"}]}))
+        self.assertEqual(merge_gate.reopened_check_bugs(self.run_dir), {"screen:chart:pie"})
+        _sys.path.insert(0, str(TOOL.parent))
+        import t2r_tools
+        self.assertIn("screen:Chart:pie", t2r_tools._open_keys_all(self.run_dir, [["screen:Chart:pie", "screen:List:sort"]], merge_gate))
+
+    def test_a_key_the_manager_named_is_never_dropped_by_the_carry(self):
+        (self.run_dir / "ledger.json").write_text(json.dumps({"history": [["screen:A:x"]], "entryTimes": [2]}))
+        c, b = self.t("ledger", "--append", "--key", "manual:key")
+        self.assertEqual((c, b["keys"]), (0, ["manual:key"]))   # no runtime-check.json: screen:A:x was never a tester key
+
     def test_needs_user_parks_only_an_open_key_spelled_as_in_the_ledger(self):
-        self.t("ledger", "--append", "--key", "left|stand-in|Cropper_ImageCropper", "--key", "parity:menu")
-        c, _ = self.t("needs-user", "Cropper_ImageCropper", "--reason", "the producer cannot be referenced")
+        self.t("ledger", "--append", "--key", "left|stand-in|Gallery_ImagePicker", "--key", "parity:menu")
+        c, _ = self.t("needs-user", "Gallery_ImagePicker", "--reason", "the producer cannot be referenced")
         self.assertEqual(c, 2)                                                    # a unit name is not the key
         self.assertNotIn("needs-user", (self.run_dir / "changelog.md").read_text(encoding="utf-8") if (self.run_dir / "changelog.md").exists() else "")
         self.assertEqual(self.t("needs-user", "parity:menu", "--reason", "x")[0], 2)    # a visible difference: only the user accepts it
-        self.assertEqual(self.t("needs-user", "left|stand-in|Cropper_ImageCropper", "--reason", " ")[0], 2)
-        c, b = self.t("needs-user", "left|stand-in|Cropper_ImageCropper", "--reason", "the producer cannot be referenced")
+        self.assertEqual(self.t("needs-user", "left|stand-in|Gallery_ImagePicker", "--reason", " ")[0], 2)
+        c, b = self.t("needs-user", "left|stand-in|Gallery_ImagePicker", "--reason", "the producer cannot be referenced")
         self.assertEqual((c, b["stillOpen"]), (0, ["parity:menu"]))
-        self.assertIn("needs-user: left|stand-in|Cropper_ImageCropper \u2014 the producer cannot be referenced",
+        self.assertIn("needs-user: left|stand-in|Gallery_ImagePicker \u2014 the producer cannot be referenced",
                       (self.run_dir / "changelog.md").read_text(encoding="utf-8"))
-        self.assertEqual(self.t("needs-user", "left|stand-in|Cropper_ImageCropper", "--reason", "again")[0], 2)   # parked: no longer open
+        self.assertEqual(self.t("needs-user", "left|stand-in|Gallery_ImagePicker", "--reason", "again")[0], 2)   # parked: no longer open
 
     def test_needs_user_starts_its_own_line_when_the_change_log_has_no_newline_at_the_end(self):
         # the manager writes changelog.md with Write / Edit, which may leave no newline at the end: the entry joined to the last line
@@ -1795,6 +1928,27 @@ class AutoSegment(unittest.TestCase):
                 os.environ["CLAUDE_PROJECT_DIR"] = old
         passes = json.loads((self.run_dir / "runtime-check.json").read_text())["passes"]
         self.assertEqual([p["keys"] for p in passes], [["a", "b"], []])
+
+    def test_a_reopened_check_bug_stays_open_after_a_pass_that_did_not_test_it(self):
+        sys.path.insert(0, str(TOOL.parent))
+        old = os.environ.get("CLAUDE_PROJECT_DIR")
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        try:
+            import t2r_tools, merge_gate
+            t2r_tools._save_runtime_check("r1.json", {"verdict": "fail", "resultsSha256": "s1",
+                                                      "testerVerdicts": [{"name": "screen:A:pie", "verdict": "defect"}]}, {"screen:A:pie": "sig"})
+            t2r_tools._save_runtime_check("r2.json", {"verdict": "fail", "resultsSha256": "s2",
+                                                      "testerVerdicts": [{"name": "screen:B:x", "verdict": "harness"}]}, {"screen:B:x": "sig"})
+            self.assertEqual(merge_gate.reopened_check_bugs(self.run_dir), {"screen:a:pie"})        # a pass on B does not forget A
+            t2r_tools._save_runtime_check("r3.json", {"verdict": "fail", "resultsSha256": "s3",
+                                                      "testerVerdicts": [{"name": "screen:A:pie", "verdict": "check-bug"}]}, {"screen:A:pie": "sig"})
+            self.assertEqual(merge_gate.reopened_check_bugs(self.run_dir), set())                   # judged again: a wrong check
+        finally:
+            sys.path.pop(0)
+            if old is None:
+                os.environ.pop("CLAUDE_PROJECT_DIR", None)
+            else:
+                os.environ["CLAUDE_PROJECT_DIR"] = old
 
 
 class FinalAudit(unittest.TestCase):
@@ -2186,6 +2340,14 @@ exports.chromium = {
         emit("console", { type: () => "error", text: () => "Failed to load resource: net::ERR_FAILED", location: () => ({ url: "http://evil.example/steal?x=1" }) });
         emit("console", { type: () => "error", text: () => "Refused http://evil.example/steal?x=1 here", location: () => ({ url: "" }) });
         emit("console", { type: () => "error", text: () => "TypeError: real app error", location: () => ({ url: "http://localhost/App/a.js" }) });
+        if (process.env.STUB_404 === "1") {   // what Chromium logs for a missing file: no URL in the text, only in the location
+          emit("console", { type: () => "error", text: () => "Failed to load resource: the server responded with a status of 404 (Not Found)",
+                            location: () => ({ url: "http://localhost/App/fonts/icons.woff2?v=4" }) });
+          emit("response", { url: () => "http://localhost/App/fonts/icons.woff2?v=4", status: () => 404, request: () => ({ method: () => "GET" }),
+                             json: async () => { throw new Error("not JSON"); } });
+          emit("response", { url: () => "http://localhost/App/ok.js", status: () => 200, request: () => ({ method: () => "GET" }),
+                             json: async () => { throw new Error("not JSON"); } });
+        }
         if (process.env.STUB_DATA === "1") {
           emit("request", { resourceType: () => "xhr", url: () => "http://localhost/App/screenservices/Home/DataActionX", isNavigationRequest: () => false, frame: () => null });
           emit("request", { resourceType: () => "xhr", url: () => "http://evil.example/screenservices/x", isNavigationRequest: () => false, frame: () => null });
@@ -2211,7 +2373,8 @@ exports.chromium = {
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
 class AppUrl(unittest.TestCase):
-    """t2r_tools app-url: <appBaseUrl from ~/.claude/t2r-runtime.json, default http://localhost>/<module>/."""
+    """t2r_tools app-url: <appBaseUrl from the user's settings file (~/.t2r/runtime.json, else ~/.claude/t2r-runtime.json), default
+    http://localhost>/<module>/."""
 
     def setUp(self):
         self._t = tempfile.TemporaryDirectory(); self.addCleanup(self._t.cleanup)
@@ -2243,6 +2406,15 @@ class AppUrl(unittest.TestCase):
     def test_appBaseUrl_from_the_user_config(self):
         rc, b = self.url({"appBaseUrl": "https://dev.example.com/"})
         self.assertEqual((rc, b["url"], b["host"], b["local"]), (0, "https://dev.example.com/Module1_Reactive/", "dev.example.com", False))
+
+    def test_the_settings_file_is_read_from_t2r_first(self):
+        # ~/.t2r/runtime.json is the same for every agent runtime; ~/.claude/t2r-runtime.json is read only when it is absent
+        self.url({"appBaseUrl": "https://old.example.com"})
+        (self.home / ".t2r").mkdir()
+        (self.home / ".t2r" / "runtime.json").write_text(json.dumps({"appBaseUrl": "https://new.example.com"}))
+        rc, b = run("app-url", "--module", "M", env={"HOME": str(self.home), "USERPROFILE": str(self.home)})
+        self.assertEqual((rc, b["host"]), (0, "new.example.com"))
+        self.assertIn(".t2r", b["source"])
 
     def test_a_bad_config_or_module_is_an_error(self):
         for cfg in ("{not json", {"appBaseUrl": "ftp://x"}, {"appBaseUrl": "dev.example.com"}):
@@ -2496,6 +2668,10 @@ class DriveJs(unittest.TestCase):
         self.assertEqual([(b["name"], b["pass"]) for b in res["behaviors"]], [("root loads", True), ("login", True)])
         last = r.stdout.strip().splitlines()[-1]
         self.assertEqual(last, hashlib.sha256((self.d / "out" / "results.json").read_bytes()).hexdigest())
+        ret = json.loads((self.d / "out" / "return.json").read_text())   # the tester's return, written from results.json
+        self.assertEqual(ret["perBehavior"], [{"name": "root loads", "pass": True}, {"name": "login", "pass": True}])
+        self.assertEqual(Path(ret["resultsPath"]), (self.d / "out" / "results.json").resolve())
+        self.assertNotIn("visualDiffPath", ret)
 
     def test_root_loads_fails_on_a_non_ok_response(self):
         r, res = self.node(STUB_GOTO_OK="0")
@@ -2579,18 +2755,52 @@ class DriveJs(unittest.TestCase):
         self.assertIn("non-local", res["blocked"])
         self.assertEqual(self.entries(), [])
 
+    def test_the_project_folder_comes_from_T2R_PROJECT_DIR_under_any_runtime(self):
+        # the tester's shell carries no runtime's project variable: T2R_PROJECT_DIR (its hook adds it) names the folder holding t2r-runs
+        proj = self.d / "proj"
+        run_of(proj).mkdir(parents=True)
+        (run_of(proj) / "runtime-target.json").write_text(json.dumps({"source": "request", "url": "https://dev.example.com/App/"}))
+        r, res = self.node(APP_URL="https://dev.example.com/App/", CLAUDE_PROJECT_DIR=None, COPILOT_PROJECT_DIR=None, T2R_PROJECT_DIR=str(proj))
+        self.assertNotIn("non-local", res.get("blocked") or "")
+        self.assertTrue([e for e in self.entries() if "launch" in e])
+        self.log.unlink()
+        r, res = self.node(APP_URL="https://dev.example.com/App/", CLAUDE_PROJECT_DIR=None, COPILOT_PROJECT_DIR=None, T2R_PROJECT_DIR=None)
+        self.assertIn("T2R_PROJECT_DIR is not set", res["blocked"])          # and says what to set
+
     def test_a_host_the_config_does_not_list_is_still_refused(self):
         for cfg in ({"appBaseUrl": "https://other.example.com", "allowedHosts": ["third.example.com"]}, "{not json"):
             h = self.runtime_home(cfg)
             r, res = self.node(APP_URL="https://dev.example.com/App/", HOME=h, USERPROFILE=h)
             self.assertIn("non-local", res["blocked"])
-            self.assertIn("t2r-runtime.json", res["blocked"])
+            self.assertIn("runtime.json", res["blocked"])
             self.assertEqual(self.entries(), [])
 
     def test_aborted_request_errors_are_not_app_errors(self):
         r, res = self.node()
-        self.assertEqual(res["consoleErrors"], ["TypeError: real app error"])
+        self.assertEqual(res["consoleErrors"], ["TypeError: real app error [http://localhost/App/a.js]"])
         self.assertEqual(res["abortedRequests"], ["http://evil.example/steal?x=1"])
+        self.assertEqual(res["failedResponses"], [])
+
+    def test_a_failed_resource_names_its_file_and_its_response_is_recorded(self):
+        # Chromium's "Failed to load resource ... 404" names no file; three runs each blamed console:<Screen> on something else
+        r, res = self.node(STUB_404="1")
+        self.assertIn("Failed to load resource: the server responded with a status of 404 (Not Found) [http://localhost/App/fonts/icons.woff2]",
+                      res["consoleErrors"])
+        self.assertEqual(res["failedResponses"], [{"status": 404, "method": "GET", "url": "http://localhost/App/fonts/icons.woff2"}])
+
+    def test_observe_records_what_a_failing_check_saw_in_results_and_return(self):
+        f = self.checks_file('module.exports = async ({ check, observe }) => {\n'
+                             '  await check("screen:Chart", async () => { observe({ slices: 6, legend: 3 }); return false; });\n'
+                             '  await check("screen:Ok", async () => { observe("fine"); return true; });\n'
+                             '  await check("screen:Plain", async () => false);\n};\n')
+        r, res = self.node(T2R_CHECKS=f)
+        by = {b["name"]: b for b in res["behaviors"]}
+        self.assertEqual(by["screen:Chart"]["observed"], '{"slices":6,"legend":3}')
+        self.assertEqual(by["screen:Ok"]["observed"], "fine")
+        self.assertNotIn("observed", by["screen:Plain"])                     # observe() is per check: nothing carries over
+        ret = {b["name"]: b for b in json.loads((self.d / "out" / "return.json").read_text())["perBehavior"]}
+        self.assertEqual(ret["screen:Chart"], {"name": "screen:Chart", "pass": False, "observed": '{"slices":6,"legend":3}'})
+        self.assertEqual(ret["screen:Ok"], {"name": "screen:Ok", "pass": True})   # a passing check returns only its name and pass
 
     def test_data_requests_counted_and_the_key_probe_uses_the_last_segment(self):
         r, res = self.node(STUB_DATA="1")
@@ -3440,6 +3650,40 @@ class OpenFindings(unittest.TestCase):
         with open(self.run_ / "changelog.md", "a", encoding="utf-8") as f:
             f.write("traditional: UnitE_Srv — it reads the row of the selected line\n")
         self.assertEqual(self.units()[0], ["UnitB_Srv", "UnitC_Srv"])
+
+    def test_a_ui_fidelity_widget_fix_is_gated_whatever_its_severity(self):
+        # a real run parked every UI-fidelity finding (all best-practice) without fixing or trying it; a fix that comes as a lambda
+        # is now held like an error, needs-user does not close it, and CSS stays out (it goes through the run's one CSS trial)
+        p = self.run_ / "returns" / "t2r-ui-fidelity-analyst-f1.json"
+        lam = {"unit": "UnitD_Srv", "severity": "best-practice", "kind": "parity", "defect": "one-line input, Traditional has a text area",
+               "proposedEdit": {"description": "a text area", "modelApiLambda": "eSpace => { }"}}
+        css = {"unit": "UnitF_Srv", "severity": "best-practice", "kind": "parity", "defect": "two arrows",
+               "proposedEdit": {"description": "one arrow", "css": ".x { display: none; }"}}
+        p.write_text(json.dumps({"capturedBy": "hook", "agentType": "t2r-ui-fidelity-analyst", "launchedAt": self.t0 - 10,
+                                 "findings": [lam, css]}))
+        os.utime(p, (self.t0, self.t0))
+        self.assertIn("UnitD_Srv", self.units()[0])
+        self.assertNotIn("UnitF_Srv", self.units()[0])
+        (self.run_ / "changelog.md").write_text("needs-user: UnitD_Srv \u2014 the user decides\n", encoding="utf-8")
+        self.assertIn("UnitD_Srv", self.units()[0])                # never parked for the user
+        (self.run_ / "changelog.md").write_text("contested: UnitD_Srv \u2014 both screenshots show a text area\n", encoding="utf-8")
+        self.assertNotIn("UnitD_Srv", self.units()[0])
+
+    def test_an_error_fidelity_fix_is_held_and_a_style_only_apply_can_close_it(self):
+        p = self.run_ / "returns" / "t2r-ui-fidelity-analyst-f2.json"
+        lam = {"unit": "LayoutTopMenu", "severity": "error", "kind": "parity", "defect": "the header covers the page title",
+               "proposedEdit": {"description": "offset the content", "modelApiLambda": "eSpace => { }"}}
+        p.write_text(json.dumps({"capturedBy": "hook", "agentType": "t2r-ui-fidelity-analyst", "launchedAt": self.t0 - 10, "findings": [lam]}))
+        os.utime(p, (self.t0, self.t0))
+        (self.run_ / "changelog.md").write_text("needs-user: LayoutTopMenu \u2014 the user decides\n", encoding="utf-8")
+        self.assertIn("LayoutTopMenu", self.units()[0])            # an error-severity fix is not parked either
+        _sys.path.insert(0, str(TOOL.parent))
+        import style_block
+        a = self.run_ / "applies" / "7.json"
+        a.write_text(json.dumps({"input": {"code": style_block.build("T2RStyles", [("Common", "LayoutTopMenu")], ".content { padding-top: 90px; }")}}))
+        os.utime(a, (self.t0 + 5, self.t0 + 5))
+        (self.run_ / "changelog.md").write_text("fixed: LayoutTopMenu \u2014 the content starts below the header\n", encoding="utf-8")
+        self.assertNotIn("LayoutTopMenu", self.units()[0])         # a style-only apply on the unit, and its fixed: line
 
     def test_returns_from_before_the_previous_merge_are_not_read(self):
         m = self.run_ / "merges.log"

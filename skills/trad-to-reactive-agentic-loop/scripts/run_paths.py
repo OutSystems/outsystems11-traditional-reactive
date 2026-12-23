@@ -37,10 +37,36 @@ NO_RUN = "_none"        # the folder _current_or_none names when no run was star
 FOLDER_RE = re.compile(r"[\w.-]{1,120}")
 
 
+PROJECT_VARS = ("T2R_PROJECT_DIR", "CLAUDE_PROJECT_DIR", "COPILOT_PROJECT_DIR")   # the skill's own name first, then each runtime's
+
+
+def runtime_config():
+    """The user's settings file (the hosts the runtime tester may drive, appBaseUrl, visual tolerances): ~/.t2r/runtime.json, the same
+    whatever agent runs the skill, else ~/.claude/t2r-runtime.json, where it used to be. The first that exists; the new one when
+    neither does (the path to name in a message)."""
+    new, old = Path.home() / ".t2r" / "runtime.json", Path.home() / ".claude" / "t2r-runtime.json"
+    return old if not new.is_file() and old.is_file() else new
+
+
+def env_project():
+    """The project folder an environment variable names: T2R_PROJECT_DIR (any runtime, and what the scripts set for the scripts they
+    start), else the agent runtime's own variable. None when none is set."""
+    return next((os.environ[k] for k in PROJECT_VARS if os.environ.get(k)), None)
+
+
 def project_dir(evt=None):
-    p = (os.environ.get("CLAUDE_PROJECT_DIR") or os.environ.get("COPILOT_PROJECT_DIR")
-         or (evt.get("cwd") if isinstance(evt, dict) else None) or ".")
-    return Path(p)
+    """The project folder: a project variable (env_project), else the hook event's cwd, else the current folder. A folder inside a
+    skill (<project>/.claude/skills/<skill>/..., or ~/.claude/skills/...) is never the project: a command run from the skill's
+    reference folder once made <skill>/reference/t2r-runs/ and lost the run. The folder that holds that .claude is used instead."""
+    p = env_project()
+    if p:
+        return Path(p)
+    p = Path((evt.get("cwd") if isinstance(evt, dict) else None) or os.getcwd())
+    parts = p.parts
+    for i in range(len(parts) - 1):
+        if parts[i].lower() in (".claude", ".copilot") and parts[i + 1].lower() == "skills":
+            return Path(*parts[:i]) if i else p
+    return p
 
 
 def runs_root(project):

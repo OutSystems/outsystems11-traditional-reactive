@@ -34,7 +34,7 @@ its subagents inside the stage's window: fresh input, cache write, cache read an
 
 Exit 0 with a report, also when tokens could not be read (the report says why); exit 2 when there is no decision log.
 """
-import argparse, json, os, re, sys
+import argparse, json, re, sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -96,6 +96,8 @@ def read_log(run):
             r = json.loads(l)
             if not isinstance(r, dict) or row_time(r) is None:
                 raise ValueError
+            if r.get("agent", "manager") != "manager":
+                continue   # a subagent's own call (decision_log.py): the stages, calls and silences are the manager's
             rows.append(r)
         except ValueError:
             bad += 1

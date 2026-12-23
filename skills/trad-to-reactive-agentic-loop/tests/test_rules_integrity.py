@@ -3,6 +3,8 @@ could contradict each other have one answer. Standard library only.
 Run: python -m unittest discover -s tests (from the skill folder)."""
 import re, unittest
 from pathlib import Path
+import sys as _sys, os as _os; _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))  # noqa: E401,E402
+import t2r_layout  # noqa: E402,F401  (tests/t2r_layout.py: scripts start from their compiled files)
 
 SKILL = Path(__file__).resolve().parent.parent
 REF = SKILL / "reference"
@@ -27,6 +29,19 @@ def md_files(root):
 
 def text(p):
     return p.read_text(encoding="utf-8")
+
+
+# SKILL.md is the map of the run; each phase's full text is in its reference file (SKILL.md's phase table). A rule the skill states
+# is stated in one of these, in this order (SKILL.md first, so its frontmatter is still what precedes the first "\n---\n").
+SKILL_PAGES = ("SKILL.md", "reference/unattended.md", "reference/startup.md", "reference/phase-2-references.md",
+               "reference/phase-3-survey.md", "reference/phase-4-analysts.md", "reference/phase-5-fixes.md",
+               "reference/phase-5-security-gate.md", "reference/phase-6-merge-publish.md", "reference/phase-8-loop.md",
+               "reference/wrap-up.md", "reference/tools.md")
+
+
+def skill_all():
+    """SKILL.md and the phase files that hold its sections in full, as one text."""
+    return "\n".join(text(SKILL / p) for p in SKILL_PAGES)
 
 
 def prose(s):
@@ -74,7 +89,7 @@ class SkillTriggers(unittest.TestCase):
         self.assertEqual(missing, [], "reference files SKILL.md never points to (they would never be read)")
 
     def test_the_hooks_frontmatter_is_intact(self):
-        fm = text(self.SKILL_MD).split("\n---\n", 1)[0]
+        fm = skill_all().split("\n---\n", 1)[0]
         for name in ("merge_gate", "apply_guard", "file_guard", "run_log", "capture_return", "decision_log"):
             self.assertIn(f'bash "$s" {name}', fm)
         self.assertIn('hook.sh" t2r_tools *)', fm)   # every t2r_tools command; reset-run and end-run go through run_control
@@ -93,7 +108,7 @@ class SkillTriggers(unittest.TestCase):
         for needle in ("Root { References { Name ModuleType Kind } }", '`ModuleType: "WebResponsive"`', "## Finding the producers",
                        "already has a Reactive counterpart"):
             self.assertIn(needle, body)
-        self.assertIn("convert-producers-first.md", text(self.SKILL_MD))   # step 2a points to it
+        self.assertIn("convert-producers-first.md", skill_all())   # step 2a points to it
         for f in (self.SKILL_MD, REF / "convert-to-reactive.md"):
             self.assertIn("11.55.99", text(f), f.name)
 
@@ -112,12 +127,12 @@ class SkillTriggers(unittest.TestCase):
 
     def test_the_producer_plan_keeps_the_run_rules(self):
         # the tools the producer check calls are pre-approved and loaded again after a compaction
-        fm = text(self.SKILL_MD).split("\n---\n", 1)[0]
+        fm = skill_all().split("\n---\n", 1)[0]
         for tool in ("searchApps", "closeModule", "openModule", "runQuery"):
             self.assertIn(f"mcp__servicestudio__{tool}", fm)
         for tool in ("openModule", "closeModule", "searchApps", "runQuery", "convertToReactive"):
             self.assertIn(f'"{tool}"', text(SKILL / "scripts" / "t2r_extra.py"))
-        skill, page = text(self.SKILL_MD), " ".join(text(REF / "convert-producers-first.md").split())
+        skill, page = skill_all(), " ".join(text(REF / "convert-producers-first.md").split())
         # the plan is the third line of the change log: the first two stay as step 3 fixes them
         self.assertIn("as the **third** line of its change log", page)
         self.assertNotIn("as the first line of its change log", page)
@@ -135,7 +150,7 @@ class SkillTriggers(unittest.TestCase):
     def test_a_plan_goes_back_to_the_modules_that_were_converted_before_a_producer(self):
         # a cycle publishes its first module with stand-ins for a module converted later: the plan is not finished until they are bound
         # SKILL.md with the pages that hold § 1 and § 9 in full (startup.md, wrap-up.md)
-        skill = " ".join((text(self.SKILL_MD) + text(REF / "startup.md") + text(REF / "wrap-up.md")).split())
+        skill = " ".join((skill_all() + text(REF / "startup.md") + text(REF / "wrap-up.md")).split())
         page = " ".join(text(REF / "convert-producers-first.md").split())
         deps = " ".join(text(REF / "dependency-mappings.md").split())
         for needle in ("## Going back to the modules that wait", "t2r_tools plan-status", "`plan-done: <Traditional name> = <Reactive module name>`",
@@ -180,7 +195,7 @@ class SkillTriggers(unittest.TestCase):
 
     def test_the_dependency_tools_are_allowed_and_their_rules_are_one_page(self):
         # addDependency refuses while an edit session is open and cannot remove a reference; the page says so once, SKILL.md points to it.
-        fm = text(self.SKILL_MD).split("\n---\n", 1)[0]
+        fm = skill_all().split("\n---\n", 1)[0]
         self.assertIn("mcp__servicestudio__searchDependencyElements", fm)
         # starting the skill is the consent to a conversion and to adding a reference: both are pre-approved
         for tool in ("addDependency", "convertToReactive"):
@@ -188,7 +203,7 @@ class SkillTriggers(unittest.TestCase):
         page = text(REF / "dependency-mappings.md")
         for needle in ("edit session is open", "no tool to remove a dependency", "native Reactive widgets", "permission not granted"):
             self.assertIn(needle, page)
-        self.assertIn("reference/dependency-mappings.md", text(self.SKILL_MD))
+        self.assertIn("reference/dependency-mappings.md", skill_all())
         # a stand-in of any other library is looked up in that library's own Reactive counterpart, never in the known replacement modules
         for needle in ("Any other library", "are **not searched**", "leave the stand-in as it is", "`OutSystemsCharts` is not searched for these", "and in no other module"):
             self.assertIn(needle, page)
@@ -196,7 +211,7 @@ class SkillTriggers(unittest.TestCase):
         for f in (self.SKILL_MD, REF / "manager-procedures.md", REF / "dependency-mappings.md"):
             self.assertRegex(text(f), r"(?s)ToBeFixed.{0,400}flow.{0,200}(empty|no unit is left)", f.name)
         # the rewiring is a step of § 2 (before the survey reads validation), not a late § 5 apply
-        skill = text(self.SKILL_MD)
+        skill = skill_all()
         sec2 = skill.split("## § 2 — Refresh references", 1)[1].split("## § 3 — Survey", 1)[0]
         self.assertIn("Rewire the stand-ins before the survey", sec2)
         self.assertNotIn("do not convert, repair or delete it", skill)
@@ -225,8 +240,8 @@ class SkillTriggers(unittest.TestCase):
         self.assertIn("does not merge for it", flat2)
         self.assertNotIn("or `omlMerge` the pending change", flat_page)
         self.assertIn("after the round's § 6 merge and § 7 publish", flat_page)
-        # the guard checks two files for this apply, not widget-recipes.md
-        self.assertIn("`reference/widget-recipes.md` is not checked by any script", flat2)
+        # the guard checks the files this apply needs: widget-recipes.md for widget work, a probe included
+        self.assertIn("waits until `reference/widget-recipes.md` is read", flat2)
         self.assertIn("`reference/manager-procedures.md` is read", flat2)
         # a search with no result is logged where missing-refs reads it, and the rows of the page defer to widget-mapping.md for the inputs
         self.assertIn("dependency: <element> not found", flat_page)
@@ -290,7 +305,7 @@ class OneAnswer(unittest.TestCase):
         # data-sensitivity.md requires a narrow output structure for a record list; SKILL.md once listed "new structures" among the redesigns the
         # manager must not make without the user, so the one finding only that fix closes blocked every merge (the gate refuses any open
         # security finding) and a run stopped to ask. The remedy paragraph must name the narrow structure as allowed, and must not forbid it.
-        skill = text(SKILL / "SKILL.md")
+        skill = skill_all()
         i = skill.index("**Remedy choice:**")
         para = skill[i:skill.index("\n- ", i + 10)]
         self.assertIn("narrow structure", para)
@@ -302,7 +317,7 @@ class OneAnswer(unittest.TestCase):
     def test_the_manager_passes_the_session_token_itself_and_never_relies_on_the_hook_refill(self):
         # The token hook rewrites a call after auto mode reviewed it, and auto mode refuses such a call. SKILL.md
         # must tell the manager to pass the real token, get it back from resume-brief after a compaction, and never send a placeholder.
-        skill = text(SKILL / "SKILL.md")
+        skill = skill_all()
         self.assertNotIn("Never type, print or look for the session token", skill)
         i = skill.index("**The session token:**")
         para = skill[i:i + 1200]
@@ -323,7 +338,7 @@ class OneAnswer(unittest.TestCase):
         import sys
         sys.path.insert(0, str(SKILL / "scripts"))
         import run_docs
-        skill = text(SKILL / "SKILL.md") + text(REF / "wrap-up.md")   # § 9 in full is in wrap-up.md
+        skill = skill_all() + text(REF / "wrap-up.md")   # § 9 in full is in wrap-up.md
         self.assertIn("**The run's documents** (`$R/migration/`", skill)
         for d in run_docs.DOCS:
             self.assertIn(f"| `{d}` |", skill, d)
@@ -388,11 +403,11 @@ class OneAnswer(unittest.TestCase):
         self.assertRegex(para, r"(?i)edit it in place")
         self.assertRegex(para, r"(?i)same\*\* apply")
         self.assertRegex(para, r"(?i)needs\s+no neutralising edit")
-        skill = text(self.SKILL_MD) if hasattr(self, "SKILL_MD") else text(SKILL / "SKILL.md")
+        skill = skill_all() if hasattr(self, "SKILL_MD") else skill_all()
         self.assertIn("Changing an action's signature", skill)   # the banner points to the recipe
 
     def test_the_narrow_structure_is_made_with_gen_narrow_and_checked_for_its_mapping(self):
-        skill = text(SKILL / "SKILL.md")
+        skill = skill_all()
         sens = text(RULES / "data-sensitivity.md")
         for doc in (skill, sens):
             self.assertIn("gen-narrow", doc)
@@ -402,7 +417,7 @@ class OneAnswer(unittest.TestCase):
 
     def test_each_module_has_its_own_run_folder_and_no_page_names_the_earlier_layout(self):
         # one folder per module under t2r-runs/ (scripts/run_paths.py); no page names an earlier run layout
-        skill = text(SKILL / "SKILL.md")
+        skill = skill_all()
         self.assertIn("`<project>/t2r-runs/<Traditional name>_<first 8 characters of the Reactive key>/`", skill)
         self.assertIn("--traditional-name <Traditional name>", skill)
         self.assertIn("`t2r-runs/current.json`", skill)

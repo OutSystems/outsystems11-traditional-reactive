@@ -35,10 +35,27 @@ class TesterGuard(Project):
         super().setUp()
         (self.run_ / "module.json").write_text(json.dumps({"key": "k", "name": "App", "active": True, "session": "S1"}))
 
-    def go(self, evt, **env):
+    def go(self, evt, out=False, **env):
         r = subprocess.run([sys.executable, str(GUARD)], input=json.dumps(evt), capture_output=True, text=True,
-                           env={**os.environ, "CLAUDE_PROJECT_DIR": str(self.root), **env})
-        return r.returncode, r.stderr.strip()
+                           env={**os.environ, "CLAUDE_PROJECT_DIR": str(self.root), "T2R_TESTER_MAX_FULL": "99", **env})
+        return (r.returncode, r.stderr.strip(), r.stdout) if out else (r.returncode, r.stderr.strip())
+
+    def test_a_driver_launch_gets_the_project_folder(self):
+        # the tester's shell has no project variable, and without one drive.js cannot find the run folder and refuses the app's host
+        c, _, stdout = self.go(bash(LAUNCH), out=True)
+        self.assertEqual(c, 0)
+        cmd = json.loads(stdout)["hookSpecificOutput"]["updatedInput"]["command"]
+        self.assertEqual(cmd, f"export T2R_PROJECT_DIR='{self.root.as_posix()}'; {LAUNCH}")
+        for given in ("T2R_PROJECT_DIR=/p " + LAUNCH, "COPILOT_PROJECT_DIR=/p " + LAUNCH, "ls /tmp/s"):   # named already, or no launch: unchanged
+            self.assertEqual(self.go(bash(given), out=True)[2].strip(), "", given)
+
+    def test_a_quote_in_the_project_path_is_escaped_not_dropped(self):
+        # a project under O'Connor must reach drive.js as O'Connor: the guard escapes the quote for the shell
+        src = (SCRIPTS / "tester_guard.py").read_text(encoding="utf-8")
+        self.assertIn(""".replace("'", "'\\\\''")""", src)
+        path = "/home/o'connor/p"
+        quoted = "'" + path.replace("'", "'\\''") + "'"
+        self.assertEqual(quoted, "'/home/o'\\''connor/p'")      # close the quote, an escaped quote, reopen: the shell reads O'Connor
 
     def state(self):
         return json.loads((self.run_ / "tester-runs.json").read_text())
@@ -52,12 +69,35 @@ class TesterGuard(Project):
         self.assertIn("10", err)
         self.assertEqual(self.state()["a1"]["launches"], 10)   # a refused launch is not counted
 
+    def test_a_third_complete_run_is_refused_but_a_re_check_of_the_failures_is_not(self):
+        for i in range(2):
+            self.assertEqual(self.go(bash(LAUNCH), T2R_TESTER_MAX_FULL="2")[0], 0, i)
+        c, err = self.go(bash(LAUNCH), T2R_TESTER_MAX_FULL="2")
+        self.assertEqual(c, 2)
+        self.assertIn("T2R_ONLY=", err)
+        self.assertIn("return.json", err)
+        for extra in ("T2R_ONLY=screen:Login ", "T2R_PASS_MODE=probe ", "T2R_TRY_CSS=./try.css "):
+            self.assertEqual(self.go(bash(LAUNCH.replace("node drive.js", extra + "node drive.js")), T2R_TESTER_MAX_FULL="2")[0], 0, extra)
+        self.assertEqual(self.state()["a1"]["full"], 2)
+
     def test_everything_but_a_driver_launch_is_never_refused(self):
         for i in range(12):
             self.assertEqual(self.go(bash(LAUNCH))[0] in (0, 2), True)
         for cmd in ("cat /tmp/s/pass-1/results.json", "ls /tmp/s", "mkdir -p /tmp/s/pass-2", "npm i playwright@1.63.0 --save-exact",
                     "for i in $(seq 1 5); do [ -s out.txt ] && break; sleep 10; done; tail -2 out.txt", "node -e 'console.log(1)'"):
             self.assertEqual(self.go(bash(cmd))[0], 0, cmd)
+
+    def test_a_fixed_wait_is_refused_with_the_poll_loop_to_use(self):
+        # a run moved to the background finished seconds after the tester began `sleep 90`; testers lost up to 6 minutes so
+        for cmd in ("sleep 90; ls /tmp/s/pass-3", "sleep 2m && cat out.txt", "cd /tmp/s; sleep 11", "sleep 30.5"):
+            c, err = self.go(bash(cmd))
+            self.assertEqual(c, 2, cmd)
+            self.assertIn("return.json", err)
+            self.assertIn("sleep 2", err)
+        for cmd in ("sleep 10", "for i in $(seq 1 80); do [ -f out/return.json ] && break; sleep 2; done; cat out/return.json",
+                    "echo no-sleep 90", "grep -n sleep drive.js"):
+            self.assertEqual(self.go(bash(cmd))[0], 0, cmd)
+        self.assertEqual(self.go(bash("sleep 90", agent="t2r-security-analyst"))[0], 0)   # only the tester is held to it
 
     def test_a_launch_after_the_time_budget_is_refused(self):
         self.assertEqual(self.go(bash("ls"))[0], 0)   # the first call starts the tester's clock

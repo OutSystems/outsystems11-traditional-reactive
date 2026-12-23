@@ -405,6 +405,8 @@ class OneClassification(NextAudit):
         super().setUp()
         self.state.mkdir(exist_ok=True)   # merge 1 is done: the leak sweep of merge 1 is behind
         (self.state / "gate-passes.log").write_text(f"1 {time.time():.3f}\n")
+        # the static checks ran after every apply of these cases (merge_gate.static_gate; tests/test_enforced_steps.py tests it)
+        w(self.run_ / "static-checks.json", {"selector-check": {"at": time.time() + 3600}, "script-risks": {"at": time.time() + 3600}})
         self.post(OMLMERGE, response={"merged": True})
         w(self.run_ / "ledger.json", {"history": [["a"]]})
         time.sleep(0.05)
@@ -584,6 +586,12 @@ class ScopeSinceThePass(OneClassification):
         _, ch, _ = tool(self.root, "changed-units", "--run-dir", self.run_, "--since-pass")
         self.assertEqual(ch["window"], [2])
 
+
+
+# ScopeSinceThePass inherits OneClassification for its helpers only and keeps its setup, so the inherited tests would run a second time
+# unchanged: run its own tests only.
+for _name in [n for n in dir(OneClassification) if n.startswith("test_") and n not in ScopeSinceThePass.__dict__]:
+    setattr(ScopeSinceThePass, _name, None)
 
 if __name__ == "__main__":
     unittest.main()

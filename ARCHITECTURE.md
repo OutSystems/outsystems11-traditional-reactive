@@ -1,8 +1,8 @@
 # outsystems11-traditional-reactive-internal Architecture
 
 > **Repository:** outsystems11-traditional-reactive-internal
-> **Runtime environment:** Claude Code (a skill, nine subagents and hooks), Python 3 and Bash for the scripts, node and Playwright for the runtime tester
-> **Last updated:** 2026-12-17
+> **Runtime environment:** an agent runtime with skills, subagents and hooks (Claude Code; GitHub Copilot CLI through `scripts/install.py`), Python 3 and Bash for the scripts, node and Playwright for the runtime tester
+> **Last updated:** 2026-12-18
 
 ## Overview
 
@@ -19,11 +19,11 @@ stop a deliberate interpreter write that avoids naming a protected path.
 
 | Path | What it is |
 |---|---|
-| `skills/trad-to-reactive-agentic-loop/SKILL.md` | The manager procedure, and the frontmatter that wires the hooks, pre-approves the read tools it uses and every `t2r_tools` command (`reset-run` and `end-run` go through `hook.sh run_control`, which the user approves); its body names the folders `<skill>` and `<project>`, so any agent can follow it |
+| `skills/trad-to-reactive-agentic-loop/SKILL.md` | The map of the run (phase table, steps in order, rules for every phase; each phase's full text is in its `reference/` file), and the frontmatter that wires the hooks, pre-approves the read tools it uses and every `t2r_tools` command (`reset-run` and `end-run` go through `hook.sh run_control`, which the user approves); its body names the folders `<skill>` and `<project>`, so any agent can follow it |
 | `skills/trad-to-reactive-agentic-loop/reference/` | Agent roster (the analysts' contracts), manager procedures, Model API mechanics and widget recipes, `dependency-mappings.md` (finding, adding and rewiring the Reactive libraries that replace the converter's `ToBeFixed` stand-ins), defect categories, runtime-testing and UI-fidelity rules, `convert-to-reactive.md` (the conversion step: the Service Studio version, the call, the user's dialogs, producers not converted) |
 | `skills/trad-to-reactive-agentic-loop/reference/rules/` | The rulebook the analysts and the manager apply: data classification, security (with `security-digest.md`, the short form the Security analyst reads first), Reactive best practice, widget mapping, pagination, conversion residuals |
 | `skills/trad-to-reactive-agentic-loop/reference/templates/` | The C# templates of the bulk widget-tree dumps (Reactive and Traditional) |
-| `skills/trad-to-reactive-agentic-loop/scripts/` | `hook.sh` (launcher), `merge_gate.py`, `apply_guard.py`, `tester_guard.py`, `code_ref.py`, `run_log.py`, `run_scope.py`, `decision_log.py`, `decision_report.py`, `run_metrics.py`, `capture_return.py`, `file_guard.py`, `fixes.py` (solver fixes and their reviews, read from hook-saved returns), `after_compact.py` (SessionStart hook on compaction: the run's `resume-brief` back into context), `style_block.py` (builds and recognises the style-only `T2RStyles` block lambda), `t2r_tools.py` (with `t2r_extra.py`: survey, dumps, scan, error groups, recipe generators, node check, packets, fix references, status; `visual_parity.py`: popups, theme reads, the capture's screens brief, the UI-fidelity packet, proposed CSS gathered for a trial; `served_check.py`: the last applies' CSS / JavaScript in the served build; `t2r_checks.py`: selector and script-risk checks over the dumps, unplaced blocks, replay plans and lambda references; `converter_leftovers.py`: the converter leftovers a run may delete and lost wiring; `render_report.py`: the § 9 HTML and Markdown report; `run_docs.py`: the eight run documents in `migration/`; `run_paths.py`: where the runs live), `sync_contracts.py`, `drive.js`, `rules_provenance.py` |
+| `skills/trad-to-reactive-agentic-loop/scripts/` | `hook.sh` (launcher: it only finds a working Python and runs `hook.py`), `hook.py` (every route, its exit policy, the Copilot `--only` filter, the `run_control` check and the selftest; each script runs in its process), `merge_gate.py`, `apply_guard.py`, `tester_guard.py`, `code_ref.py`, `sandbox_check.py` (the C# subset Service Studio's restricted code sandbox accepts, and the inliner every generated lambda goes through), `run_log.py`, `run_scope.py`, `decision_log.py`, `decision_report.py`, `run_metrics.py`, `capture_return.py`, `file_guard.py`, `fixes.py` (solver fixes and their reviews, read from hook-saved returns), `after_compact.py` (SessionStart hook on compaction: the run's `resume-brief` back into context), `style_block.py` (builds and recognises the style-only `T2RStyles` block lambda), `t2r_tools.py` (with `t2r_extra.py`: survey, dumps, scan, error groups, recipe generators, node check, packets, fix references, status; `visual_parity.py`: popups, theme reads, the capture's screens brief, the UI-fidelity packet, proposed CSS gathered for a trial; `served_check.py`: the last applies' CSS / JavaScript in the served build; `t2r_checks.py`: selector and script-risk checks over the dumps, unplaced blocks, replay plans and lambda references; `converter_leftovers.py`: the converter leftovers a run may delete and lost wiring; `render_report.py`: the § 9 HTML and Markdown report; `run_docs.py`: the eight run documents in `migration/`; `run_paths.py`: where the runs live; `next_steps.py`: the `next` step every command prints), `sync_contracts.py`, `drive.js`, `rules_provenance.py` |
 | `skills/trad-to-reactive-agentic-loop/tests/` | Unit tests for the scripts, the hooks and the rules, the hook resolver test, `effectiveness.yml` (hand-graded scenarios), `fixtures/` |
 | `agents/t2r-*.md` | Four analysts (security, logic, ui, ui-fidelity), the solver and the solution reviewer (all `Read, Grep, Glob`), the runtime tester (`Read, Bash, Glob, Grep`), the unit dumper (a fallback with four read-only MCP getters) and the run reporter (started by the user after a run) |
 | `.claude-plugin/plugin.json` | Plugin manifest (name `trad-to-reactive`) so the repo installs as a plugin |
@@ -60,9 +60,10 @@ graph TB
 - **Return capture** (`capture_return.py`, PostToolUse on `Agent`): writes the analyst
   return itself, stamped with the analyst's launch time, so the manager does not author the file the gate reads. It
   proves who produced the text, not that the analyst read the module. A SKILL.md's hooks never see a subagent's events,
-  and analyst calls run in the background. So a finished analyst's return reaches the script through the `Stop` hook in its
-  agent file (`capture_return --agent-type <name>`) and the `SubagentStop` hook in `~/.claude/settings.json`, both installed
-  by `install_capture_hooks.py`; the SKILL.md `SubagentStop` entry stays for builds that deliver it. `capture-trace.log`
+  and analyst calls run in the background. So a finished analyst's return reaches the script through the runtime's capture hooks:
+  under Claude Code the `Stop` hook in its agent file (`capture_return --agent-type <name>`) and the `SubagentStop` hook in
+  `~/.claude/settings.json`, both installed by `install_capture_hooks.py` (the SKILL.md `SubagentStop` entry stays for builds that
+  deliver it); under GitHub Copilot CLI the hooks `install.py` writes. `capture-trace.log`
   records every call.
   A sweep that the decision log, file guard, apply guard and merge gate run on the manager's tool calls is the backstop: for
   every launch record with no saved return, it reads the finished subagent's transcript (protected from the manager's
@@ -79,12 +80,14 @@ graph TB
   is returned as it came; under GitHub Copilot CLI (its hook variables are set) it is turned into Claude Code's shape: MCP and
   built-in tool names, the `task` result as an Agent return, `COPILOT_PROJECT_DIR`. A tool event it cannot classify makes the gates
   block. `install.py --runtime copilot` writes Copilot's hooks file from one hook table that mirrors the SKILL.md frontmatter (a
-  test keeps them in step), converts the agent files, and maps each agent's model tier through `~/.copilot/t2r-models.json`.
+  test keeps them in step) and converts the agent files, with no model: every agent runs on the session's model, as the repo's agent files say (`model: inherit`).
   Under Copilot a subagent's stop is tied to the run by the run session's `events.jsonl`, its phase and shard come from its own
   `UserPromptSubmit`, and a report two routes deliver under two ids is kept once.
 - **Tester guard** (`tester_guard.py`, PreToolUse on Bash, declared in the `t2r-runtime-tester` agent file): a runtime pass is bounded by a hook, not by advice.
   The tester's `node drive.js` launches are refused after 10 of them or 35 minutes from its first Bash call (state `<run>/tester-runs.json`, per
-  agent id, so each pass, a new Agent call, has its own count and clock). Nothing else the tester runs is blocked, so it can always hand back, and the hook
+  agent id, so each pass, a new Agent call, has its own count and clock). A launch that names no project folder gets the run's as
+  `T2R_PROJECT_DIR` through `updatedInput` (the tester's shell does not carry the runtime's project variable, and `drive.js` needs it to find the run folder).
+  A popup opener that another element covers gets a dispatched click in the capture (`clickedBy`). Nothing else the tester runs is blocked, so it can always hand back, and the hook
   fails open. `drive.js` has `T2R_CHECKS` (the tester's checks, so the driver is not edited), `T2R_ONLY` (a re-check of some behaviors; `check-runtime` does
   not take it as a pass's verdict) and `progress.log`. The checks also get `go()` / `settle()` (wait for the page, not a clock) and `screen()` (one
   `screen:<Name>` behavior per line); `results.sleeps` counts the fixed sleeps a checks file made and `check-runtime` reports them. The visual capture
@@ -100,11 +103,22 @@ graph TB
   pass and saves its verdict in `runtime-check.json`; `final-audit` fails while that shows a sensitive key with a value.
 - **Long runs** (`session_token.py`, `token_fill.py`, `t2r_extra.py`): the decision log keeps the session token a call used, and the apply
   guard, the merge gate and `token_fill.py` put it back on a call that lost it (a placeholder after a context compaction; auto mode refuses such a rewritten call, so the manager passes the token itself and `resume-brief` gives it back). `dump-refresh`
-  reads only the dumps an apply made stale and the apply guard blocks a second full-module dump; `next-audit` is the targeted
+  reads only the dumps an apply made stale and the apply guard blocks a second full-module dump of the module the apply runs on (the
+  two modules of a conversion share most unit names, so a dump is judged against its own module only); a unit a dump read answers
+  `NOT FOUND` leaves `units.json` (`split-bulk`), so a deleted unit is never stale again; `next-audit` is the targeted
   audit's whole choreography in one command; `resume-brief` prints the run's state from its folder for a manager that forgot it
   (whether the startup question went out, the keys past their attempt budget), and `after_compact.py` injects it after every
-  compaction, so the manager does not have to remember to ask. SKILL.md keeps the loop rules; the startup steps, the runtime pass
-  and the wrap-up are in `reference/startup.md`, `runtime-pass.md` and `wrap-up.md`, read when needed.
+  compaction, so the manager does not have to remember to ask.
+- **Built for any model** (`next_steps.py`, `SKILL.md`): SKILL.md is the map of the run (a phase table, the steps in order and the
+  rules that hold in every phase, about 300 lines); each phase's full rules are in its own reference file (`reference/startup.md`,
+  `phase-2-references.md`, `phase-3-survey.md`, `phase-4-analysts.md`, `phase-5-fixes.md`, `phase-5-security-gate.md`,
+  `phase-6-merge-publish.md`, `runtime-pass.md` with `phase-8-loop.md`, `wrap-up.md`; `unattended.md` and `tools.md` for the
+  whole run), read when the phase starts. Every `t2r_tools` command's output names the step after it (`next`, from one table in
+  `next_steps.py` when the command does not say itself), and the steps real runs skipped are hook checks, not prose: the startup
+  question (`startup-question` writes it; the apply guard holds every agent launch until it ran and, when it asks, was sent), the
+  static checks before a merge (`static_gate`), a report that marks a changed unit `ok` or calls a run with parked items complete
+  (`render_report.validate_run`), and an edit session left open after the report (`keep_going.sessions_left`, from the
+  `edit-sessions.json` `run_log` keeps).
 - **Bounded polishing** (`drive.js`, `t2r_tools.py`): the paired capture flags size, font, spacing and alignment differences only
   beyond a tolerance (`TOLERANCE_DEFAULT`, user-settable), and a ledger key open for more passes than its budget (2 visual, 3 other; a
   security key never) leaves `_open_keys`, so `keep_going.py` and `end-run` stop holding the run for it; `end-run` records it as
@@ -165,7 +179,7 @@ graph TB
 - **Runtime check**: `drive.js` launches its own Chromium against the published app and writes
   `results.json`. It drives localhost, the URL the user typed in the request (`t2r_tools app-url --url` checks the run's
   transcripts for it and saves it in the run folder's `runtime-target.json`; `--domain` keeps the typed domain for every module of the
-  project in `t2r-runs/project.json` and derives that file from it) and the hosts in the user's `~/.claude/t2r-runtime.json`;
+  project in `t2r-runs/project.json` and derives that file from it) and the hosts in the user's `~/.t2r/runtime.json`;
   the file guard keeps the agent off these sources; `t2r_tools check-runtime` computes the verdict from it. The tester has a shell, so a hostile page is a
   credential-exposure risk: use a low-privilege test account.
 - **Leak sweep** (`t2r_tools leak-check`, gate in `merge_gate.leak_gate`): a script, not an audit, over every server action: it flags the ones whose output still carries a sensitive attribute and writes `leak-check.json` (file-guarded). Merge 1, and any merge that changed a unit, needs a result newer than the last apply, a `getDataExposure` read after it, and a clean Security audit of each flagged unit; the flagged units join the audit packet (`leakFlagged`). It runs once in practice: later merges audit what their applies changed.
@@ -189,9 +203,10 @@ graph TB
   `parity-report.md` (runtime results per pass, Reactive app and against the Traditional app), `summary.md` (counts and limits) and
   `log.md` (progress in time order). `render-report`, every `reset-run` and `end-run` (refused ones too) and `t2r_tools write-docs`
   write all eight, with a sentence where a part is empty; the file guard keeps the manager from editing them.
-- **Metrics**: `decision_log.py` (PostToolUse on every tool) stamps each call with its time and names each session's transcript;
-  `run_metrics.py` cuts the run into stages at the logged milestones (merges, publishes, runtime-tester returns, `final-audit`) and sums
-  the token `usage` of the manager and subagent transcripts inside each stage. Only files a hook or Claude Code wrote are read, so the
+- **Metrics**: `decision_log.py` (PostToolUse on every tool, the manager's and, through each run agent's own hook, every subagent's
+  under its `agent` and `agentId`) stamps each call with its time and names each session's transcript; `run_metrics.py` reads the
+  manager's lines only and cuts the run into stages at the logged milestones (merges, publishes, runtime-tester returns, `final-audit`) and sums
+  the token `usage` of the manager and subagent transcripts inside each stage. Only files a hook or the agent runtime wrote are read, so the
   model neither counts nor reports a number of its own.
 
 ## External integrations

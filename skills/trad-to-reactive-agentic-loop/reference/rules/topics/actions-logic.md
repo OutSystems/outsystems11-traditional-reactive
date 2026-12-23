@@ -31,6 +31,11 @@ Any entity action (`CreateEntity`, `UpdateEntity`, `DeleteEntity`, `CreateOrUpda
 > incoming `SortBy` to a known-safe literal. `TableSort` is a screen `LocalVariable`, not a `ClientVariable`, for
 > consistency with the other paging state and so that it is not kept in the browser's local storage
 > (`state-variables.md` says where each paging and sort variable lives).
+> The allow-list accepts **every spelling the sort value arrives in**: a Reactive `HeaderCell.SortAttribute` sends
+> `Entity.Attribute` (for example `Customer.Name`), while an aggregate sort and code written for the Traditional screen use
+> `{Entity}.[Attribute]`, each with an optional ` DESC`. Map both forms of each allowed column to one literal; a list
+> that knows only one form sends every header click to the fallback, so sorting looks dead (and costs a
+> merge, a publish and runtime passes to find). The runtime pass brief clicks each sortable header once to confirm it.
 
 `OnSort` toggle pattern:
 ```

@@ -20,10 +20,11 @@ shrink what the analysts have to read and what the manager has to write by hand.
   gen-layout     the lambda that lays out the named server actions
   needs-login    whether the runtime test needs the test user's credentials (a Traditional screen closed to Anonymous)
   permissions-check  the Service Studio write tools (applyModelApiCode, omlMerge, startOmlEditSession, addDependency) that no Claude Code
-                 settings file allows: with no allow rule Claude Code's own review can refuse a lambda in an unwatched run
+                 settings file allows (Claude Code only; under another runtime it checks nothing): with no allow rule the
+                 runtime's own review can refuse a lambda in an unwatched run
   app-url        the runtime test's APP_URL: --url as the user typed it in the request (verified against the run's transcripts),
                  else the one saved earlier in the run, else <the project's domain (--domain, t2r-runs/project.json)>/<module>/, else
-                 <appBaseUrl from ~/.claude/t2r-runtime.json, default http://localhost>/<module>/
+                 <appBaseUrl from ~/.t2r/runtime.json, default http://localhost>/<module>/
   missing-refs   the producer modules and elements the fixes need but the module does not reference (mock stand-ins, unknown actions);
                  stand-ins for a module the plan converts later wait under `waitingForPlan`, not in the question to the user
   plan-status    the modules of a producer plan that were published holding stand-ins for a module converted after them, and so must be
@@ -52,17 +53,22 @@ shrink what the analysts have to read and what the manager has to write by hand.
   check-digest   verify (or --update) the provenance header of reference/rules/security-digest.md
   selector-check, script-risks, unplaced-blocks, replay-plan, gen-ref   static checks over the dumps and recovery helpers:
                  see t2r_checks.py
+  gen-producer-usage  the read-only lambda of the producer check (SKILL.md § 1 step 2a): per Traditional reference, the uses of its UI
+                 (screens, web blocks, themes, images) and of its server side, and whether it is a producer to convert
+  startup-question  the run's one question to the user (SKILL.md § 1 step 6), written from missing-refs, permissions-check, the test
+                 accounts and app-url: the manager posts its `message` as it is, or nothing when `ask` is false
 """
 import argparse, hashlib, json, os, re, subprocess, sys, time
 from pathlib import Path
 
-EXTRA = ("runtime-mode", "leak-check", "conflicts", "dump-refresh", "next-audit", "resume-brief", "needs-login", "permissions-check", "open-findings", "app-url","gen-node-check", "gen-dump-all", "gen-dump", "gen-dump-ui", "gen-dump-scripts", "split-bulk", "gen-catalog", "catalog-from-scan", "scan", "gen-gate", "gen-strip", "gen-narrow", "gen-facts", "facts-from-read", "names-exist", "gen-layout", "compact",
+EXTRA = ("gen-producer-usage", "startup-question", "runtime-mode", "leak-check", "conflicts", "dump-refresh", "next-audit", "resume-brief", "needs-login", "permissions-check", "open-findings", "app-url","gen-node-check", "gen-dump-all", "gen-dump", "gen-dump-ui", "gen-dump-scripts", "split-bulk", "gen-catalog", "catalog-from-scan", "scan", "gen-gate", "gen-strip", "gen-narrow", "gen-facts", "facts-from-read", "names-exist", "gen-layout", "compact",
          "unit-clusters", "build-packets", "gate-check", "status", "runtime-scope", "check-digest", "gen-enum", "enum-to-units", "baseline",
          "error-groups", "fix-refs", "ui-diff", "missing-refs", "plan-status", "write-docs", "gen-leftovers", "selector-check", "script-risks", "unplaced-blocks", "replay-plan", "gen-ref")
 
 
 def out(obj, code=0):
-    print(json.dumps(obj, indent=2, ensure_ascii=False))
+    import next_steps   # the step after this command, when it does not say (next_steps.py)
+    print(json.dumps(next_steps.with_next(obj, code), indent=2, ensure_ascii=False))
     sys.exit(code)
 
 
@@ -103,10 +109,10 @@ def names_from(a):
 
 
 def project_dir():
-    """CLAUDE_PROJECT_DIR (COPILOT_PROJECT_DIR under Copilot CLI), else the current folder; from inside t2r-runs/ (a run folder), the
+    """A project variable (run_paths.env_project: T2R_PROJECT_DIR, else the runtime's own), else the current folder; from inside t2r-runs/ (a run folder), the
     folder that holds t2r-runs/ (a command run there still finds the run)."""
     import run_paths
-    p = Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.environ.get("COPILOT_PROJECT_DIR") or ".").resolve()
+    p = Path(run_paths.env_project() or ".").resolve()
     return run_paths.project_of(p / "_") if run_paths.RUNS_DIR in (c.lower() for c in p.parts) else p
 
 
@@ -172,6 +178,15 @@ def emit(code, a):
     as applyModelApiCode `code` (the apply guard puts the lambda in its place, code_ref.py), so the lambda is never printed into the
     manager's context nor typed again. --print prints the lambda itself (no run folder, or a host that ignores the hook's
     updatedInput); --json prints it as a JSON string."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import sandbox_check
+    code = sandbox_check.inline_expression_helpers(code)   # the restricted sandbox takes no delegate variable (sandbox_check.py)
+    left = sandbox_check.describe(code)
+    if left and os.environ.get("T2R_SANDBOX_STRICT") == "1":
+        bad(f"{a.cmd} built a lambda the restricted sandbox rejects: {left[:600]}")
+    if left:
+        print(f"t2r_tools: {a.cmd} built a lambda the restricted sandbox may reject ({left[:400]}); send it, and report it as a skill "
+              "bug if the host refuses it", file=sys.stderr)
     if getattr(a, "json", False):
         print(json.dumps(code))
         sys.exit(0)
@@ -182,7 +197,7 @@ def emit(code, a):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import code_ref
     f = code_ref.write(run, a.cmd + ("-traditional" if getattr(a, "traditional", False) else ""), code)
-    out({"code": code_ref.MARKER + f.as_posix(), "chars": len(code), "file": str(f),
+    out({"code": code_ref.MARKER + f.as_posix(), "chars": len(code), "file": str(f), **({"sandboxWarning": left[:400]} if left else {}),
          "use": "pass the `code` value as the applyModelApiCode code argument, as it is; the apply guard puts the lambda in its place. "
                 "A compile error that quotes the marker means the host ignored the hook: run the command again with --print and paste"})
 
@@ -203,10 +218,10 @@ BULK = r'''eSpace => {
   foreach (var p in s.OutputParameters) { o.Add("OUT " + p.Name + ":" + ty(p.DataType)); }
   var nodes = s.Nodes.ToList();
   var id = new Dictionary<OutSystems.Model.Logic.Nodes.IActionNode, int>();
-  for (int i = 0; i < nodes.Count; i++) { id[nodes[i]] = i; }
+  foreach (var nd0 in nodes) { id[nd0] = id.Count; }
   Func<OutSystems.Model.Logic.Nodes.IActionNode, string> tg = t => t == null ? "-" : (id.ContainsKey(t) ? id[t].ToString() : "?");
-  for (int i = 0; i < nodes.Count; i++) {
-   var n = nodes[i];
+  foreach (var n in nodes) {
+   var i = id[n];
    var an = n as OutSystems.Model.Logic.Nodes.IAssignNode;
    var inn = n as OutSystems.Model.Logic.Nodes.IIfNode;
    var sw = n as OutSystems.Model.Logic.Nodes.ISwitchNode;
@@ -254,7 +269,9 @@ LAYOUT = r'''
   var col = new Dictionary<OutSystems.Model.Logic.Nodes.IActionNode, int>();
   var qu = new Queue<OutSystems.Model.Logic.Nodes.IActionNode>();
   depth[start] = 0; col[start] = 0; qu.Enqueue(start);
-  while (qu.Count > 0) {
+  var steps = la.Nodes.ToList();   // each node is queued once: as many dequeues as nodes at most
+  foreach (var step in steps) {
+   if (qu.Count == 0) { break; }
    var c = qu.Dequeue();
    int k = 0;
    foreach (var cn in c.Connectors) {
@@ -266,7 +283,7 @@ LAYOUT = r'''
   var used = new HashSet<string>();
   foreach (var kv in depth.OrderBy(z => z.Value)) {
    int cc = col[kv.Key];
-   while (used.Contains(kv.Value + ":" + cc)) { cc++; }
+   foreach (var step in steps) { if (!used.Contains(kv.Value + ":" + cc)) { break; } cc++; }
    used.Add(kv.Value + ":" + cc);
    kv.Key.HorizontalPosition = 3200 + cc * 1828;
    kv.Key.VerticalPosition = 800 + kv.Value * 1371;
@@ -503,7 +520,6 @@ SCREEN_SWAPS = [
     ('foreach (var x in blk.Events) { o.Add("EVENT " + x.Name); }',
      'o.Add("ROLES anonymous=" + blk.AnonymousAccess + " roles=" + string.Join(",", blk.Roles.Select(r => r.Name)));'),
     ('" params=" + dest(blk.OnParametersChanged.Destination) + ', ""),
-    ("!(par is IMobileBlock)", "!(par is IMobileScreen)"),
 ]
 
 
@@ -513,7 +529,6 @@ TRAD_SCREEN_SWAPS = [
     ("pr is IWebBlock", "pr is IWebScreen"),
     ("IWebBlock blk = null", "IWebScreen blk = null"),
     ("fl.Nodes.OfType<IWebBlock>()", "fl.Nodes.OfType<IWebScreen>()"),
-    ("!(par is IWebBlock)", "!(par is IWebScreen)"),
     ('o.Add("flow=" + flowName + " public=" + blk.Public);',
      'o.Add("flow=" + flowName + " public=" + blk.Public + " roles=" + string.Join(",", blk.Roles.Select(r => r.Name)));'),
 ]
@@ -634,48 +649,40 @@ FLOW_HANDLERS = r'''
   o.Add("### " + fl.Name);
   o.Add("kind=flow");
   o.Add("ON_EXCEPTION");
-  o.AddRange(nodesOf(fh));
+  jobs.Add((o.Count, fh));
  }
 '''
 
 
+PRINTER_MARK = " // @@NODES-PRINTER@@"
+
+
 def combined_lambda(traditional, groups, flows=False):
-    """One lambda for every unit of a module. The widget printer and the action printer, which each per-kind template repeats inline,
-    become two shared helpers (wl, act), so they are written once whatever the number of kinds."""
+    """One lambda for every unit of a module: the block loop and the screen loop of the UI template, the server (and client) action
+    printer of BULK inline, the scripts, the flow handlers, then the template's shared node printer (it fills in the node lines of
+    every screen and block action at the place each was listed). No helper but single-expression ones, which emit() inlines: the
+    restricted sandbox allows neither delegate variables nor calls to them."""
     tpl = read(Path(__file__).resolve().parent.parent / "reference" / "templates" / ("uidump-traditional.cs" if traditional else "uidump-reactive.cs"))
-    blockT, screenT = ("IWebBlock", "IWebScreen") if traditional else ("IMobileBlock", "IMobileScreen")
-    widgetT = "OutSystems.Model.UI.Web.Widgets.IWebWidget" if traditional else "OutSystems.Model.UI.Mobile.Widgets.IMobileWidget"
     start = " foreach (var tspec in targets) {"
-    head, loop = tpl[:tpl.index(start)], tpl[tpl.index(start):tpl.rindex(" throw new Exception")]
+    head, loop = tpl[:tpl.index(start)], tpl[tpl.index(start):tpl.index(PRINTER_MARK)]
+    printer = tpl[tpl.index(PRINTER_MARK):tpl.rindex(" throw new Exception")]
     if not traditional:
         loop = _swap(loop, EXTRA_REACTIVE, "Reactive UI dump")
-    # the widget printer: everything between "var line = pad + w.GetType().Name;" and "o.Add(line);" of the widget loop
-    w0 = loop.index("   var line = pad + w.GetType().Name;\n") + len("   var line = pad + w.GetType().Name;\n")
-    w1 = loop.index("   o.Add(line);", w0)
-    widget_body = loop[w0:w1]
-    loop = loop[:w0] + "   line += wl(w);\n" + loop[w1:]
-    key_def = next(l for l in head.splitlines() if l.startswith(" key = ob =>"))
     head = _swap(head, [(" var targets = new[] { @@TARGETS@@ };", " var blockTargets = %s;\n var screenTargets = %s;" % (_arr(groups["block"]), _arr(groups["screen"])))], "UI dump")
     bulk_body_start = "  foreach (var p in s.InputParameters)"
     act_body = BULK[BULK.index(bulk_body_start):BULK.rindex("\n }\n throw")]
-    act_body = re.sub(r"\bex\(", "exn(", re.sub(r"\bar\(", "arn(", act_body)).replace("o.Add(", "r2.Add(")
-    head += (" Func<OutSystems.Model.IObject, string> keyS = null;\n"
-             + key_def.replace(" key = ob", " keyS = ob").replace("key(po)", "keyS(po)").replace(f"pr is {blockT}", f"pr is {screenT}") + "\n"
-             + " Func<%s, string> wl = w => {\n   var line = \"\";\n%s   return line;\n };\n" % (widgetT, widget_body)
-             + ' Func<OutSystems.Model.Expressions.IExpression, string> exn = x => x == null ? "null" : x.Text;\n'
-             ' Func<IEnumerable<OutSystems.Model.IArgument>, string> arn = xs => string.Join(";", xs.Select(a => (a == null || a.Parameter == null ? "?" : a.Parameter.Name) + "=" + (a == null ? "null" : exn(a.Value))));\n'
-             " Func<string, OutSystems.Model.Logic.IAction, List<string>> act = (hdr, s) => {\n  var r2 = new List<string>();\n  r2.Add(hdr);\n"
-             + act_body + "\n  return r2;\n };\n")
+    act_body = re.sub(r"\bex\(", "exn(", re.sub(r"\bar\(", "arn(", act_body))
+    head += (' Func<OutSystems.Model.Expressions.IExpression, string> exn = x => x == null ? "null" : x.Text;\n'
+             ' Func<IEnumerable<OutSystems.Model.IArgument>, string> arn = xs => string.Join(";", xs.Select(a => (a == null || a.Parameter == null ? "?" : a.Parameter.Name) + "=" + (a == null ? "null" : exn(a.Value))));\n')
     kind_line = lambda k: ('  o.Add("### " + blk.Name);', '  o.Add("### " + blk.Name);\n  o.Add("kind=%s");' % k)
     blocks = _swap(loop, [("in targets)", "in blockTargets)"), kind_line("block")], "UI dump")
-    screen_swaps = (TRAD_SCREEN_SWAPS if traditional else SCREEN_SWAPS)[1:]  # [0] is the key line, rewritten above as keyS
-    screens = _swap(loop, [("in targets)", "in screenTargets)"), kind_line("screen"), ("key(z)", "keyS(z)")] + screen_swaps, "UI dump")
+    screens = _swap(loop, [("in targets)", "in screenTargets)"), kind_line("screen")] + (TRAD_SCREEN_SWAPS if traditional else SCREEN_SWAPS), "UI dump")
 
     def actions(var, coll, kind):
         return (" var %s = %s;\n foreach (var nm in %s) {\n  var s = eSpace.%s.FirstOrDefault(x => x.Name == nm);\n"
                 '  if (s == null) { o.Add("### " + nm + " NOT FOUND"); continue; }\n  o.Add("### " + nm);\n  o.Add("kind=%s");\n'
-                '  o.AddRange(act("folder=" + (s.Folder == null ? "" : s.Folder.Name) + " public=" + s.Public + " function=" + s.Function, s));\n }\n'
-                % (var, _arr(groups[kind]), var, coll, kind))
+                '  o.Add("folder=" + (s.Folder == null ? "" : s.Folder.Name) + " public=" + s.Public + " function=" + s.Function);\n%s\n }\n'
+                % (var, _arr(groups[kind]), var, coll, kind, act_body))
     parts = [head, blocks, screens, actions("serverNames", "ServerActions", "server")]
     if not traditional:
         parts.append(actions("clientNames", "ClientActions", "client"))
@@ -684,6 +691,7 @@ def combined_lambda(traditional, groups, flows=False):
     parts.append(" var scriptNames = %s;\n" % _arr(groups["script"]) + scr)
     if flows and not traditional:
         parts.append(FLOW_HANDLERS)
+    parts.append(printer)
     return "".join(parts) + ' throw new Exception(o.Count == 0 ? "T2R-READ: nothing found" : string.Join("\\n", o));\n}'
 
 
@@ -740,8 +748,59 @@ def cmd_split_bulk(a):
             first.parent.mkdir(parents=True, exist_ok=True)
             first.write_text("### " + name + "\n" + body.rstrip("\n") + "\n", encoding="utf-8")
         names.append(name)
+    removed = forget_deleted(od, missing)
     out({"units": len(names), "outDir": str(od), "byKind": kinds, "notFound": missing, "widgetErrors": text.count("!!error"),
-         "unresolvedBlockInstances": text.count("<UNRESOLVED>"), "chars": len(text)})
+         "unresolvedBlockInstances": text.count("<UNRESOLVED>"), "chars": len(text),
+         **({"removedFromUnits": removed, "note": "these units are gone from the module (an apply deleted them): removed from units.json "
+             "and unit-kinds.json, their old dumps deleted, so dump-refresh, the gate and the packets no longer ask for them"} if removed else {})})
+
+
+def _run_of_dumps(od):
+    """The run folder whose Reactive dumps `od` is (<run>/dumps/reactive or one of its kind folders), else None. The Traditional dumps
+    and any other folder give None: their units are not units.json's."""
+    od = Path(od).resolve()
+    for p in [od] + list(od.parents)[:2]:
+        if p.name == "reactive" and p.parent.name == "dumps" and (p.parent.parent / "units.json").is_file():
+            return p.parent.parent
+    return None
+
+
+def forget_deleted(od, missing):
+    """A unit the module no longer has (a dump read answered `<unit> NOT FOUND`: an apply deleted it, a replaced stand-in or a converter
+    leftover) leaves units.json and unit-kinds.json, and its dump files go, so it is never again a stale or missing dump (dump-refresh)
+    or a unit to audit. Only for the run's own Reactive dumps; the names removed are kept under units.json "removedByRun". Returns
+    the names removed."""
+    run = _run_of_dumps(od) if missing else None
+    if run is None:
+        return []
+    uj = run / "units.json"
+    try:
+        data = json.loads(uj.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    units = data.get("units") if isinstance(data, dict) else None
+    if not isinstance(units, list):
+        return []
+    gone = [n for n in missing if n in units]
+    if not gone:
+        return []
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    data["units"] = [u for u in units if u not in gone]
+    rem = data.get("removedByRun") if isinstance(data.get("removedByRun"), dict) else {}
+    data["removedByRun"] = {**rem, **{n: stamp for n in gone}}
+    _write_atomic(uj, json.dumps(data, indent=1))
+    kp = run / "unit-kinds.json"
+    try:
+        kinds = json.loads(kp.read_text(encoding="utf-8"))
+        if isinstance(kinds, dict) and any(n in kinds for n in gone):
+            _write_atomic(kp, json.dumps({k: v for k, v in kinds.items() if k not in gone}, indent=1))
+    except (OSError, ValueError):
+        pass
+    root = run / "dumps" / "reactive"
+    for n in gone:
+        for k in UNIT_KINDS:
+            (root / k / f"{n}.txt").unlink(missing_ok=True)
+    return gone
 
 
 # Overlapping nodes: one read-only call over every action of the module (or the units named), listing each pair of nodes closer than
@@ -749,26 +808,26 @@ def cmd_split_bulk(a):
 NODE_CHECK = r'''eSpace => {
  var only = new HashSet<string>(new string[] { @@NAMES@@ });
  var o = new List<string>();
- Func<string, IEnumerable<OutSystems.Model.Logic.Nodes.IActionNode>, int> chk = (where, ns) => {
-  var nodes = ns.Where(z => !(z is OutSystems.Model.Logic.Nodes.ICommentNode)).ToList();
-  int hits = 0;
-  for (int i = 0; i < nodes.Count; i++) {
-   for (int j = i + 1; j < nodes.Count; j++) {
-    int dx = Math.Abs(nodes[i].HorizontalPosition - nodes[j].HorizontalPosition);
-    int dy = Math.Abs(nodes[i].VerticalPosition - nodes[j].VerticalPosition);
+ var groups = new List<(string, List<OutSystems.Model.Logic.Nodes.IActionNode>)>();
+ foreach (var s in eSpace.ServerActions) { if (only.Count == 0 || only.Contains(s.Name)) { groups.Add((s.Name, s.Nodes.ToList())); } }
+ foreach (var c in eSpace.ClientActions) { if (only.Count == 0 || only.Contains(c.Name)) { groups.Add((c.Name, c.Nodes.ToList())); } }
+ foreach (var fl in eSpace.MobileFlows) {
+  foreach (var sc in fl.Nodes.OfType<IMobileScreen>()) { if (only.Count == 0 || only.Contains(sc.Name)) { foreach (var sa in sc.ScreenActions) { groups.Add((sc.Name + "/" + sa.Name, sa.Nodes.ToList())); } } }
+  foreach (var bl in fl.Nodes.OfType<IMobileBlock>()) { if (only.Count == 0 || only.Contains(bl.Name)) { foreach (var ba in bl.ScreenActions) { groups.Add((bl.Name + "/" + ba.Name, ba.Nodes.ToList())); } } }
+ }
+ foreach (var g in groups) {
+  var nodes = g.Item2.Where(z => !(z is OutSystems.Model.Logic.Nodes.ICommentNode)).ToList();
+  int i = 0;
+  foreach (var p in nodes) {
+   i++;
+   foreach (var q in nodes.Skip(i)) {
+    int dx = Math.Max(p.HorizontalPosition - q.HorizontalPosition, q.HorizontalPosition - p.HorizontalPosition);
+    int dy = Math.Max(p.VerticalPosition - q.VerticalPosition, q.VerticalPosition - p.VerticalPosition);
     if (dx < 700 && dy < 500) {
-     o.Add(where + ": " + nodes[i].GetType().Name + " @" + nodes[i].HorizontalPosition + "," + nodes[i].VerticalPosition + " and " + nodes[j].GetType().Name + " @" + nodes[j].HorizontalPosition + "," + nodes[j].VerticalPosition);
-     hits++;
+     o.Add(g.Item1 + ": " + p.GetType().Name + " @" + p.HorizontalPosition + "," + p.VerticalPosition + " and " + q.GetType().Name + " @" + q.HorizontalPosition + "," + q.VerticalPosition);
     }
    }
   }
-  return hits;
- };
- foreach (var s in eSpace.ServerActions) { if (only.Count == 0 || only.Contains(s.Name)) { chk(s.Name, s.Nodes); } }
- foreach (var c in eSpace.ClientActions) { if (only.Count == 0 || only.Contains(c.Name)) { chk(c.Name, c.Nodes); } }
- foreach (var fl in eSpace.MobileFlows) {
-  foreach (var sc in fl.Nodes.OfType<IMobileScreen>()) { if (only.Count == 0 || only.Contains(sc.Name)) { foreach (var sa in sc.ScreenActions) { chk(sc.Name + "/" + sa.Name, sa.Nodes); } } }
-  foreach (var bl in fl.Nodes.OfType<IMobileBlock>()) { if (only.Count == 0 || only.Contains(bl.Name)) { foreach (var ba in bl.ScreenActions) { chk(bl.Name + "/" + ba.Name, ba.Nodes); } } }
  }
  throw new Exception("NODE-CHECK " + o.Count + " overlapping pair(s)" + (o.Count == 0 ? "" : "\n" + string.Join("\n", o)));
 }'''
@@ -844,26 +903,19 @@ TRAD_SURVEY_LAMBDA = r'''eSpace => {
  var o = new List<string>();
  var sets = new Dictionary<string, int>();
  var roleLines = new List<string>();
- Func<IEnumerable<OutSystems.Model.Logic.Nodes.IActionNode>, string> fp = ns => {
-  var l = ns.ToList();
-  var calls = l.OfType<OutSystems.Model.Logic.Nodes.IExecuteServerActionNode>().Select(n => n.Action == null ? "<null>" : n.Action.Name).Distinct().OrderBy(x => x);
-  var aggs = l.OfType<OutSystems.Model.Logic.Nodes.IAggregateNode>().Count();
-  var sqls = l.OfType<OutSystems.Model.Logic.Nodes.ISQLNode>().Count();
-  var js = l.OfType<OutSystems.Model.Logic.Nodes.IJavaScriptNode>().Count();
-  return "n=" + l.Count + " agg=" + aggs + " sql=" + sqls + " js=" + js + " calls=" + string.Join(",", calls);
- };
+ Func<IEnumerable<OutSystems.Model.Logic.Nodes.IActionNode>, string> fp = ns => "n=" + ns.Count() + " agg=" + ns.OfType<OutSystems.Model.Logic.Nodes.IAggregateNode>().Count() + " sql=" + ns.OfType<OutSystems.Model.Logic.Nodes.ISQLNode>().Count() + " js=" + ns.OfType<OutSystems.Model.Logic.Nodes.IJavaScriptNode>().Count() + " calls=" + string.Join(",", ns.OfType<OutSystems.Model.Logic.Nodes.IExecuteServerActionNode>().Select(n => n.Action == null ? "<null>" : n.Action.Name).Distinct().OrderBy(x => x));
  foreach (var fl in eSpace.WebFlows) {
   foreach (var s in fl.Nodes.OfType<IWebScreen>()) {
    var rs = string.Join(",", s.Roles.Select(r => r.Name).OrderBy(x => x));
    int id;
    if (!sets.TryGetValue(rs, out id)) { id = sets.Count; sets[rs] = id; roleLines.Add("ROLESET|R" + id + "|" + rs); }
-   var nodes = (s.Preparation == null ? Enumerable.Empty<OutSystems.Model.Logic.Nodes.IActionNode>() : s.Preparation.Nodes).Concat(s.ScreenActions.SelectMany(a => a.Nodes));
+   var nodes = (s.Preparation == null ? s.ScreenActions.SelectMany(a => a.Nodes) : s.Preparation.Nodes.Concat(s.ScreenActions.SelectMany(a => a.Nodes))).ToList();
    var ws = s.GetAllDescendantsOfType<OutSystems.Model.UI.Web.Widgets.IWebWidget>().ToList();
    var bis = ws.OfType<OutSystems.Model.UI.Web.Widgets.IWebBlockInstanceWidget>().Select(b => b.SourceBlock == null ? "<unresolved>" : b.SourceBlock.Name).Distinct().OrderBy(x => x);
    o.Add("SCREEN|" + fl.Name + "|" + s.Name + "|R" + id + "|in=" + s.InputParameters.Count() + " var=" + s.LocalVariables.Count() + " act=" + s.ScreenActions.Count() + " w=" + ws.Count + " " + fp(nodes) + " blocks=" + string.Join(",", bis));
   }
   foreach (var b in fl.Nodes.OfType<IWebBlock>()) {
-   var nodes = (b.Preparation == null ? Enumerable.Empty<OutSystems.Model.Logic.Nodes.IActionNode>() : b.Preparation.Nodes).Concat(b.ScreenActions.SelectMany(a => a.Nodes));
+   var nodes = (b.Preparation == null ? b.ScreenActions.SelectMany(a => a.Nodes) : b.Preparation.Nodes.Concat(b.ScreenActions.SelectMany(a => a.Nodes))).ToList();
    var ws = b.GetAllDescendantsOfType<OutSystems.Model.UI.Web.Widgets.IWebWidget>().ToList();
    var bis = ws.OfType<OutSystems.Model.UI.Web.Widgets.IWebBlockInstanceWidget>().Select(x => x.SourceBlock == null ? "<unresolved>" : x.SourceBlock.Name).Distinct().OrderBy(x => x);
    o.Add("BLOCK|" + fl.Name + "|" + b.Name + "||in=" + b.InputParameters.Count() + " var=" + b.LocalVariables.Count() + " act=" + b.ScreenActions.Count() + " w=" + ws.Count + " " + fp(nodes) + " blocks=" + string.Join(",", bis));
@@ -905,6 +957,169 @@ def cmd_needs_login(a):
                                       "given too (the T2R_TEST_USER=... T2R_TEST_PASSWORD=... prefix of the drive.js command, SKILL.md § 1 step 6)"})})
 
 
+# The platform modules Service Studio's conversion never asks to convert
+PLATFORM_PRODUCERS = ("(System)", "Users", "OutSystemsChartsWeb", "RichWidgets", "OutSystemsUIWeb", "ECT_Provider", "EPA_Taskbox",
+                      "PerformanceProbe")
+PRODUCER_USAGE = r'''eSpace => {
+ var platform = new HashSet<string>(new string[] { @@PLATFORM@@ });
+ var o = new List<string>();
+ var blockUses = eSpace.GetAllDescendantsOfType<OutSystems.Model.UI.Web.Widgets.IWebBlockInstanceWidget>().Select(w => (object)w.SourceBlock).Where(b => b != null).ToList();
+ var dests = new List<object>();
+ // every widget event (a link's ILinkOnClick, a button's IOnClick, ...) derives from IBuiltinEvent: a link alone is not an IOnClick
+ foreach (var e in eSpace.GetAllDescendantsOfType<OutSystems.Model.UI.Web.Events.IBuiltinEvent>()) if (e.Destination != null) dests.Add(e.Destination);
+ foreach (var n in eSpace.GetAllDescendantsOfType<OutSystems.Model.Logic.Nodes.IDestinationNode>()) if (n.Destination != null) dests.Add(n.Destination);
+ var themes = new List<object>();
+ if (eSpace.DefaultWebTheme != null) themes.Add(eSpace.DefaultWebTheme);
+ foreach (var f in eSpace.WebFlows) if (f.Theme != null) themes.Add(f.Theme);
+ var calls = eSpace.GetAllDescendantsOfType<OutSystems.Model.Logic.Nodes.IExecuteServerActionNode>().Select(n => (object)n.Action).Where(a => a != null).ToList();
+ foreach (var r in eSpace.References) {
+  var type = r.ModuleType.ToString();
+  if (r.Kind != OutSystems.Model.Enumerations.ReferenceKind.eSpace || type != "WebResponsive") { o.Add(r.Name + " | not a producer to check (" + r.Kind + ", " + type + ")"); continue; }
+  if (platform.Contains(r.Name)) { o.Add(r.Name + " | platform module: never converted"); continue; }
+  var rb = new HashSet<object>(r.WebFlows.SelectMany(f => f.Nodes).OfType<IWebBlockSignature>());
+  var rs = new HashSet<object>(r.WebFlows.SelectMany(f => f.Nodes).OfType<IWebScreenSignature>());
+  var rt = new HashSet<object>(r.WebThemes);
+  var ra = new HashSet<object>(r.ServerActions);
+  int blocks = blockUses.Count(b => rb.Contains(b)), screens = dests.Count(d => rs.Contains(d)), th = themes.Count(t => rt.Contains(t)), images = r.Images.Count();
+  int ui = blocks + screens + th + images;
+  var verdict = ui > 0 ? "UI used: a producer to convert first (step 2a goes on with it)" : "no UI used: server-side producer, stays Traditional (never converted, never asked)";
+  o.Add(r.Name + " | " + verdict + " | ui=" + ui + " (blocks " + blocks + ", screens " + screens + ", themes " + th + ", images " + images + ") | server: action calls " + calls.Count(a => ra.Contains(a)) + ", entities " + r.Entities.Count() + ", structures " + r.Structures.Count());
+ }
+ throw new Exception("### PRODUCERUSAGE " + eSpace.Name + "\n" + string.Join("\n", o));
+}'''
+
+
+def cmd_gen_producer_usage(a):
+    """gen-producer-usage: the read-only lambda of the producer check (SKILL.md § 1 step 2a, reference/convert-producers-first.md). Run on
+    the Traditional module (in an edit session that only reads), it prints one line per reference: a Traditional (`WebResponsive`, non
+    extension) module that is not a platform module (PLATFORM_PRODUCERS) is a producer to convert first only when the module uses its UI:
+    instances of its web blocks, links, buttons and other widget events and destination nodes that go to its screens, its theme as the module's or a flow's, or its images
+    (every image of the reference counts: an image the module imports is taken as used). One whose server actions, entities, static
+    entities or structures are all the module takes stays Traditional: a Reactive module references those directly. This is Service
+    Studio's own rule. Step 2a runs before the run folder exists, so the lambda
+    is printed (or saved to gen/ when a run folder exists) and its result is read as it comes back."""
+    emit(PRODUCER_USAGE.replace("@@PLATFORM@@", ", ".join(json.dumps(n) for n in PLATFORM_PRODUCERS)), a)
+
+
+STARTUP_QUESTION = "startup-question.json"
+
+
+def _captured_json(fn):
+    """The JSON object a command prints with out(), without exiting; {} when it printed none (or failed: bad() exits 2 and is re-raised
+    by _capture, which we turn into {})."""
+    try:
+        return json.loads(_capture(fn) or "{}")
+    except (SystemExit, ValueError):
+        return {}
+
+
+def cmd_startup_question(a):
+    """startup-question: the run's one question to the user (SKILL.md § 1 step 6), written by the tool so the manager only posts it.
+    It asks, in one message whose first line is `T2R-QUESTION:`, for what only the user can give and the run will need:
+      - a test account, unless one is in the environment (T2R_TEST_USER / T2R_TEST_PASSWORD or a per-role pair), --account-given says
+        the user typed one in this session, or traditional.json shows no screen needs a sign-in (unknown before the enumeration: asked);
+      - the references missing-refs.json `ask` lists (missing-refs must have run: it reads validation.json);
+      - the Service Studio write tools no settings file allows (permissions-check);
+      - the domain, only when app-url finds none (askDomain).
+    It writes <run>/startup-question.json (hook-protected): the apply guard holds every analyst, solver, reviewer and tester launch until
+    that file exists and, when it asks something, until a main-agent message carried the T2R-QUESTION line. The question is the final
+    message of a turn (a message in the middle of one may reach the user only as narration), and the run goes on with the answer.
+    `ask: false` (nothing to ask) needs no message. Re-run it when missing-refs changes."""
+    run = run_dir_of(a)
+    if not run.is_dir():
+        bad(f"no run folder at {run}: run reset-run first")
+    refs_p = run / "missing-refs.json"
+    if not refs_p.is_file():
+        bad("no missing-refs.json: run `t2r_tools missing-refs --run-dir <run>` first (after the validation read), then startup-question")
+    refs = _read_json_obj(refs_p)
+    import run_scope
+    module = run_scope._read_module(run)
+    mod = (getattr(a, "module", None) or module.get("name") or "").strip()
+    tmod = (getattr(a, "traditional_module", None) or module.get("traditional") or "").strip()
+    items = []
+    acc = test_accounts()
+    login = "unknown"
+    tj = run / "traditional.json"
+    if tj.is_file():
+        d = _read_json_obj(tj)
+        sets = d.get("roleSets") or {}
+        login = any(u.get("kind") == "screen" and "Anonymous" not in sets.get(u.get("roles"), [])
+                    for u in (d.get("units") or {}).values() if isinstance(u, dict))
+    account_needed = not (acc["default"] or acc["roles"] or getattr(a, "account_given", False) or login is False)
+    if account_needed:
+        items.append({"what": "account",
+                      "text": "A test account for the runtime test: a low-privilege user that exists only for testing, never your own or "
+                              "an admin account (the tester creates, edits and deletes records with it). Type it here as user and "
+                              "password; it is used only for the test and never written to a file. Without one, sign in by hand in the "
+                              "test's browser window when it opens."})
+    ask_refs = refs.get("ask") if not refs.get("resolvedAt") else None
+    if ask_refs:
+        items.append({"what": "references", "text": str(ask_refs)})
+    perms = _captured_json(lambda: cmd_permissions_check(argparse.Namespace(home=None, project_dir=None)))
+    used, asked_before = _permission_evidence(run)
+    # a tool that already ran in a run of this project needs no question (it was allowed then), and neither does one an earlier
+    # startup question of the project named (the user answered it): only a deny or ask rule is still worth naming
+    tools = [t for t in perms.get("missing", []) if t not in used and t not in asked_before] + perms.get("denied", []) + perms.get("asked", [])
+    if tools:
+        items.append({"what": "permissions",
+                      "text": "Allow these tools in /permissions (or in settings.json), so the unattended run does not stop at a prompt: "
+                              + ", ".join(tools) + (". A deny or ask rule names some of them: remove that rule." if perms.get("denied") or perms.get("asked") else ".")})
+    url = {}
+    if mod:
+        url = _captured_json(lambda: cmd_app_url(argparse.Namespace(module=mod, traditional_module=tmod or None, url=None, domain=None,
+                                                                    traditional_url=None, run_dir=str(run))))
+    if not mod or url.get("askDomain", not url):
+        items.append({"what": "domain",
+                      "text": "The environment's domain the app is published on, as https://<host> (a Reactive app does not run on localhost)."})
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    note = None
+    if [i["what"] for i in items] == ["permissions"]:
+        # permissions alone never end the turn: a prompt for one of them waits for the user anyway, so the run goes on and names them
+        note = items.pop()["text"]
+    rec = {"at": stamp, "ask": bool(items), "items": [i["what"] for i in items], **({"permissionsNote": note} if note else {}),
+           "accountGiven": bool(getattr(a, "account_given", False)), "needsLogin": login}
+    if items:
+        lines = [f"T2R-QUESTION: the run needs {len(items)} thing{'s' if len(items) > 1 else ''} only you can give. It waits for your "
+                 "reply (one reply for all of them), then carries on by itself."]
+        lines += [f"{i}. {x['text']}" for i, x in enumerate(items, 1)]
+        lines.append("Defaults the run takes unless you object in the same reply: the user info keeps the Reactive template's behaviour "
+                     "(name, Login / Logout, no My Info screen), and visual differences within the tolerance are not fixed.")
+        rec["message"] = "\n".join(lines)
+    _write_atomic(run / STARTUP_QUESTION, json.dumps(rec, indent=1))
+    if items:
+        out({**rec, "next": "post `message` exactly as it is as your FINAL message (its first line starts with T2R-QUESTION:) and end the "
+                            "turn: a message in the middle of a turn may reach the user only as narration, which they cannot answer. The "
+                            "run goes on when the answer arrives as the next prompt: a domain in it goes to `app-url --domain <as typed>`, "
+                            "an account to the tester's T2R_TEST_USER=… T2R_TEST_PASSWORD=… prefix"})
+    out({**rec, "next": "nothing to ask: no question and no end of turn; go on with the survey (enumeration and bulk dumps)"
+                        + ("; say `permissionsNote` in one line as you go on (never as the final message of a turn)" if note else "")})
+
+
+def _permission_evidence(run, days=7):
+    """(write tools that ran in a run of this project in the last `days` days, the tools an earlier startup question of the project
+    named). Both come from hook-written files (decision-log.jsonl, startup-question.json) of every run folder under t2r-runs/."""
+    used, asked = set(), set()
+    root = Path(run).parent.parent
+    cutoff = time.time() - days * 86400
+    for d in root.glob("*/run") if root.is_dir() else []:
+        log = d / "decision-log.jsonl"
+        try:
+            if log.is_file() and log.stat().st_mtime >= cutoff:
+                for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+                    if '"PostToolUse"' in line and "mcp__" in line:
+                        m = re.search(r'"tool":\s*"(mcp__[^"]+)"', line)
+                        if m and '"event": "PostToolUse"' in line:
+                            used.add("mcp__servicestudio__" + m.group(1).rsplit("__", 1)[-1])
+        except OSError:
+            pass
+        if d == Path(run):
+            continue
+        q = _read_json_obj(d / STARTUP_QUESTION)
+        if "permissions" in (q.get("items") or []) and isinstance(q.get("message"), str):
+            asked.update(re.findall(r"mcp__servicestudio__\w+", q["message"]))
+    return used, asked
+
+
 # addDependency is pre-approved by SKILL.md for the turn that starts the skill; § 2 runs again in later turns and rounds, where only a
 # settings allow rule keeps an unwatched run from waiting at a prompt
 WRITE_TOOLS = ("applyModelApiCode", "omlMerge", "startOmlEditSession", "addDependency")
@@ -930,7 +1145,14 @@ def cmd_permissions_check(a):
     an ask rule wins over every allow rule and over `defaultMode: bypassPermissions` (Claude Code's order): a denied tool is in
     `denied` and a tool an ask rule names is in `asked`; neither is in `allowed`, and adding an allow rule does not help (the user
     removes that rule). Any other tool is allowed by an allow rule or by bypassPermissions, else it is in `missing`. Never fails:
-    `ask` is true when any tool is missing, denied or asked, and § 1 step 6 names them in the startup question."""
+    `ask` is true when any tool is missing, denied or asked, and § 1 step 6 names them in the startup question. Those files and rules
+    are Claude Code's: under any other agent runtime nothing is checked (`ask` false, `runtime` names why), and that runtime's own
+    permissions are the user's to set (README, Install)."""
+    import runtime
+    if not runtime.is_claude():
+        out({"checked": [], "allowed": [], "missing": [], "denied": [], "asked": [], "ask": False, "runtime": runtime.name(),
+             "note": "not Claude Code: its settings files are not this runtime's permissions, so nothing is checked; the user allows "
+                     "the Service Studio write tools in the runtime's own permissions"})
     home = Path(a.home) if a.home else Path.home()
     project = Path(a.project_dir) if a.project_dir else project_dir()
     seen, perms = set(), []
@@ -959,7 +1181,6 @@ def cmd_permissions_check(a):
     out(res)
 
 
-RUNTIME_CONFIG = Path.home() / ".claude" / "t2r-runtime.json"
 BASE_URL = re.compile(r"^https?://[^/\s?#]+(?:/[^\s?#]*)?$", re.I)
 
 
@@ -1017,6 +1238,14 @@ def _entry_text(d, copilot):
         # one text block per line: a marker line that starts a block still starts a line
         text = c if isinstance(c, str) else "\n".join(b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text") if isinstance(c, list) else ""
         return ("assistant", text) if text.strip() else None
+    att = d.get("attachment") if d.get("type") == "attachment" and isinstance(d.get("attachment"), dict) else None
+    if att is not None:
+        # a message the user typed while the agent was working: Claude Code delivers it mid-turn as a queued_command attachment
+        o = att.get("origin")
+        if att.get("type") == "queued_command" and isinstance(o, dict) and o.get("kind") == "human" and isinstance(att.get("prompt"), str) \
+                and att["prompt"].strip() and not d.get("isSidechain"):
+            return "human", att["prompt"]
+        return None
     if d.get("type") != "user" or d.get("isMeta"):
         return None
     origin = d.get("origin")
@@ -1260,8 +1489,10 @@ def _traditional_of(rec):
 
 
 def _config_base():
-    """appBaseUrl of ~/.claude/t2r-runtime.json without its trailing slash, or None when the file or the key is missing. A file that is
-    not JSON, or an appBaseUrl that is not a URL, is an error the user fixes (exit 2)."""
+    """appBaseUrl of the user's settings file (run_paths.runtime_config: ~/.t2r/runtime.json) without its trailing slash, or None when
+    the file or the key is missing. A file that is not JSON, or an appBaseUrl that is not a URL, is an error the user fixes (exit 2)."""
+    import run_paths
+    RUNTIME_CONFIG = run_paths.runtime_config()
     if not RUNTIME_CONFIG.is_file():
         return None
     try:
@@ -1286,7 +1517,7 @@ def cmd_app_url(a):
                     module or another, reuses it; the file guard keeps the manager from writing it).
       runtime-target.json   a URL accepted earlier in this run (reset-run carries the file into the module's next run).
       t2r-runs/project.json   the project's domain: <domain>/<module>/ and <domain>/<--traditional-module>/, saved to runtime-target.json.
-      ~/.claude/t2r-runtime.json   appBaseUrl, written once by the user.
+      ~/.t2r/runtime.json   appBaseUrl, written once by the user.
       the connected environment   with none of the above, the environment Service Studio is connected to (the "environment" of the
                     newest searchApps result in the run's transcripts, _connected_environment): the run publishes there. It is
                     worked out again on every call and kept for this run only, in runtime-target.json with "source": "environment"
@@ -1398,9 +1629,10 @@ def cmd_app_url(a):
             target.unlink(missing_ok=True)
         saved = kept
     trad = _traditional_of(saved)
-    base, source = "http://localhost", "default: no URL in the request and no ~/.claude/t2r-runtime.json"
+    import run_paths
+    base, source = "http://localhost", f"default: no URL in the request and no {run_paths.runtime_config()}"
     if config_base:
-        base, source = config_base, str(RUNTIME_CONFIG)
+        base, source = config_base, str(run_paths.runtime_config())
     if tmod and not trad and not source.startswith("default"):
         trad = {"traditionalUrl": f"{base}/{tmod}/", "traditionalHost": _host(base)}  # TRAD_URL for drive.js (the user's config host)
     host = _host(base)
@@ -1916,7 +2148,7 @@ PASSWORD_INPUT = re.compile(r"^\s*Input\b[^\n]*(?:\btype=Password\b|\bInput \w*P
 FORM_WIDGET = re.compile(r"^\s*Form\b", re.M)
 ENTER_SUBMIT_FIX = "t2rEnter"
 # The script fixes Enter only from the unit's OnReady (the action the dump's LIFECYCLE line names ready=): from Preparation it runs before
-# the inputs are drawn, finds none and attaches nothing (seen in a published module). A dump with no LIFECYCLE line is taken as fixed.
+# the inputs are drawn, finds none and attaches nothing. A dump with no LIFECYCLE line is taken as fixed.
 LIFECYCLE_READY = re.compile(r"^LIFECYCLE\b[^\n]*\bready=(\S+)", re.M)
 DUMP_SECTION = re.compile(r"^[A-Z][A-Z_]*\b", re.M)
 
@@ -2488,6 +2720,10 @@ def client_narrow_review(client, paths, reached):
     return res
 
 
+TYPE_SIG = "OutSystems.Model.Types.ITypeSignature"
+PASSES = "new[] { " + ", ".join(str(i) for i in range(1, 17)) + " }"   # a bounded foreach stands in for a while loop (restricted sandbox)
+
+
 def cmd_gen_narrow(a):
     """gen-narrow: the lambda that gives the entities of catalog.json `narrow` a narrow structure, scoped to what the client can reach (the
     server actions it calls and what they call, and the screens, blocks and client actions), with an explicit mapTo of every attribute on
@@ -2513,50 +2749,28 @@ def cmd_gen_narrow(a):
     ents = sorted(narrow)
     decl = []
     for i, e in enumerate(ents):
-        attrs = ", ".join("Tuple.Create(%s, attrType(ent%d, %s))" % (cs(n), i, cs(n)) for n in narrow[e])
+        # one checked lookup per attribute and `new Tuple<...>` (the restricted sandbox takes no helper delegate and no Tuple.Create)
+        looks = "".join(f" var at{i}_{j} = ent{i}.Attributes.FirstOrDefault(x => x.Name == {cs(n)});\n"
+                        f" if (at{i}_{j} == null) {{ throw new Exception({cs(f'entity {e} has no attribute {n}')}); }}\n" for j, n in enumerate(narrow[e]))
+        attrs = ", ".join("new Tuple<string, %s>(%s, at%d_%d.DataType)" % (TYPE_SIG, cs(n), i, j) for j, n in enumerate(narrow[e]))
         decl.append(f" OutSystems.Model.Data.IServerEntitySignature ent{i} = eSpace.References.SelectMany(r => r.Entities.OfType<OutSystems.Model.Data.IServerEntitySignature>()).FirstOrDefault(x => x.Name == {cs(e)});\n"
                     f" if (ent{i} == null) {{ ent{i} = eSpace.Entities.OfType<OutSystems.Model.Data.IServerEntitySignature>().FirstOrDefault(x => x.Name == {cs(e)}); }}\n"
                     f" if (ent{i} == null) {{ throw new Exception(\"entity {e} not found in the module or its references\"); }}\n"
+                    + looks +
                     f" lite[{cs(e)}] = eSpace.GetOrCreateAnonymousStructure(new[] {{ {attrs} }});")
 
     def hs(xs):
         return "new HashSet<string> { " + ", ".join(cs(x) for x in sorted(xs)) + " }"
-    maps = "\n".join(f"  setMap({cs(u)}, {cs(l)}, {i}, {n}, {cs(x)});" for u, l, i, n, x in edits)
+    maps = "\n".join(f" var mn{k} = eSpace.ServerActions.Named({cs(u)}).Nodes.OfType<OutSystems.Model.Logic.Nodes.IAssignNode>().Single(x => x.Label == {cs(l)});\n"
+                     f" if (mn{k}.Assignments.Count() != {n}) {{ throw new Exception({cs(u + '/' + l + ' has ')} + mn{k}.Assignments.Count() + {cs(f' assignments, the dump had {n}')}); }}\n"
+                     f" mn{k}.Assignments.ElementAt({i}).SetValue({cs(x)});\n m++;" for k, (u, l, i, n, x) in enumerate(edits))
     final = ("if (n != %d || m != %d) { throw new Exception(\"retyped \" + n + \" object(s) (expected %d) and mapped \" + m + \" assignment(s) (expected %d): "
              "not saved\"); }" % (a.expect, a.expect_maps, a.expect, a.expect_maps)) if a.expect is not None and a.expect_maps is not None else (
             "throw new Exception(\"PROBE: would retype \" + n + \" object(s) and map \" + m + \" output assignment(s); nothing saved. Apply it with "
             "--expect \" + n + \" --expect-maps \" + m);")
     code = f'''eSpace => {{
  var lite = new Dictionary<string, OutSystems.Model.Types.ITypeSignature>();
- Func<OutSystems.Model.Data.IServerEntitySignature, string, OutSystems.Model.Types.ITypeSignature> attrType = (en0, an0) => {{
-  var at0 = en0.Attributes.FirstOrDefault(x => x.Name == an0);
-  if (at0 == null) {{ throw new Exception("entity " + en0.Name + " has no attribute " + an0); }}
-  return at0.DataType;
- }};
 {chr(10).join(decl)}
- Func<OutSystems.Model.Types.ITypeSignature, bool> has = null;
- has = t => {{
-  if (t == null) {{ return false; }}
-  var l = t as OutSystems.Model.Types.IListType;
-  if (l != null) {{ return has(l.ElementType); }}
-  var en = t as OutSystems.Model.Data.IServerEntitySignature;
-  if (en != null) {{ return lite.ContainsKey(en.Name); }}
-  var an = t as OutSystems.Model.Types.IAnonymousStructure;
-  if (an == null) {{ return false; }}
-  foreach (var at in an.Attributes) {{ if (has(at.DataType)) {{ return true; }} }}
-  return false;
- }};
- Func<OutSystems.Model.Types.ITypeSignature, OutSystems.Model.Types.ITypeSignature> narrow = null;
- narrow = t => {{
-  if (t == null) {{ return t; }}
-  var l = t as OutSystems.Model.Types.IListType;
-  if (l != null) {{ return eSpace.GetOrCreateListType(narrow(l.ElementType)); }}
-  var en = t as OutSystems.Model.Data.IServerEntitySignature;
-  if (en != null) {{ return lite.ContainsKey(en.Name) ? lite[en.Name] : t; }}
-  var an = t as OutSystems.Model.Types.IAnonymousStructure;
-  if (an == null) {{ return t; }}
-  return eSpace.GetOrCreateAnonymousStructure(an.Attributes.Select(x => Tuple.Create(x.Name, narrow(x.DataType))).ToArray());
- }};
  var srv = {hs(reached)};
  var scr = {hs(client["screen"])};
  var blk = {hs(client["block"])};
@@ -2568,17 +2782,50 @@ def cmd_gen_narrow(a):
  foreach (var u in eSpace.MobileFlows.SelectMany(f => f.Nodes.OfType<OutSystems.Model.UI.Mobile.IMobileScreen>()).Where(x => scr.Contains(x.Name)).ToList()) {{ vars.AddRange(u.GetAllDescendantsOfType<OutSystems.Model.ILocalVariable>()); ins.AddRange(u.GetAllDescendantsOfType<OutSystems.Model.IInputParameter>()); outs.AddRange(u.GetAllDescendantsOfType<OutSystems.Model.IOutputParameter>()); }}
  foreach (var u in eSpace.MobileFlows.SelectMany(f => f.Nodes.OfType<OutSystems.Model.UI.Mobile.IMobileBlock>()).Where(x => blk.Contains(x.Name)).ToList()) {{ vars.AddRange(u.GetAllDescendantsOfType<OutSystems.Model.ILocalVariable>()); ins.AddRange(u.GetAllDescendantsOfType<OutSystems.Model.IInputParameter>()); outs.AddRange(u.GetAllDescendantsOfType<OutSystems.Model.IOutputParameter>()); }}
  foreach (var u in eSpace.ClientActions.Where(x => cli.Contains(x.Name)).ToList()) {{ vars.AddRange(u.GetAllDescendantsOfType<OutSystems.Model.ILocalVariable>()); ins.AddRange(u.GetAllDescendantsOfType<OutSystems.Model.IInputParameter>()); outs.AddRange(u.GetAllDescendantsOfType<OutSystems.Model.IOutputParameter>()); }}
+ // every type the variables and parameters use, with the types inside them (a list's element, a structure's attributes)
+ var order = new List<OutSystems.Model.Types.ITypeSignature>();
+ foreach (var v in vars) {{ if (v.DataType != null && !order.Contains(v.DataType)) {{ order.Add(v.DataType); }} }}
+ foreach (var v in ins) {{ if (v.DataType != null && !order.Contains(v.DataType)) {{ order.Add(v.DataType); }} }}
+ foreach (var v in outs) {{ if (v.DataType != null && !order.Contains(v.DataType)) {{ order.Add(v.DataType); }} }}
+ var kids = new Dictionary<OutSystems.Model.Types.ITypeSignature, List<OutSystems.Model.Types.ITypeSignature>>();
+ foreach (var pass in {PASSES}) {{
+  foreach (var t in order.ToList()) {{
+   if (kids.ContainsKey(t)) {{ continue; }}
+   var ks = new List<OutSystems.Model.Types.ITypeSignature>();
+   var l = t as OutSystems.Model.Types.IListType;
+   if (l != null && l.ElementType != null) {{ ks.Add(l.ElementType); }}
+   var an = t as OutSystems.Model.Types.IAnonymousStructure;
+   if (an != null) {{ foreach (var at in an.Attributes) {{ if (at.DataType != null) {{ ks.Add(at.DataType); }} }} }}
+   kids[t] = ks;
+   foreach (var k in ks) {{ if (!order.Contains(k)) {{ order.Add(k); }} }}
+  }}
+ }}
+ // has: the type holds a narrowed entity (an entity of lite, or a list or structure that holds one); dep: how deeply it nests
+ var has = new Dictionary<OutSystems.Model.Types.ITypeSignature, bool>();
+ var dep = new Dictionary<OutSystems.Model.Types.ITypeSignature, int>();
+ foreach (var t in order) {{ var en = t as OutSystems.Model.Data.IServerEntitySignature; has[t] = en != null && lite.ContainsKey(en.Name); dep[t] = 0; }}
+ foreach (var pass in {PASSES}) {{
+  foreach (var t in order) {{
+   if (!kids.ContainsKey(t)) {{ throw new Exception("a type nests deeper than this lambda walks: not saved"); }}
+   foreach (var k in kids[t]) {{ if (has[k]) {{ has[t] = true; }} if (dep[k] + 1 > dep[t]) {{ dep[t] = dep[k] + 1; }} }}
+  }}
+ }}
+ // the narrowed type of each, the types inside it first
+ var memo = new Dictionary<OutSystems.Model.Types.ITypeSignature, OutSystems.Model.Types.ITypeSignature>();
+ foreach (var t in order.OrderBy(x => dep[x]).ToList()) {{
+  if (!has[t]) {{ memo[t] = t; continue; }}
+  var l = t as OutSystems.Model.Types.IListType;
+  if (l != null) {{ memo[t] = eSpace.GetOrCreateListType(memo[l.ElementType]); continue; }}
+  var en = t as OutSystems.Model.Data.IServerEntitySignature;
+  if (en != null) {{ memo[t] = lite[en.Name]; continue; }}
+  var an = t as OutSystems.Model.Types.IAnonymousStructure;
+  memo[t] = eSpace.GetOrCreateAnonymousStructure(an.Attributes.Select(x => new Tuple<string, OutSystems.Model.Types.ITypeSignature>(x.Name, x.DataType == null ? x.DataType : memo[x.DataType])).ToArray());
+ }}
  int n = 0;
- foreach (var v in vars) {{ if (has(v.DataType)) {{ v.DataType = narrow(v.DataType); n++; }} }}
- foreach (var v in ins) {{ if (has(v.DataType)) {{ v.DataType = narrow(v.DataType); n++; }} }}
- foreach (var v in outs) {{ if (has(v.DataType)) {{ v.DataType = narrow(v.DataType); n++; }} }}
+ foreach (var v in vars) {{ if (v.DataType != null && has[v.DataType]) {{ v.DataType = memo[v.DataType]; n++; }} }}
+ foreach (var v in ins) {{ if (v.DataType != null && has[v.DataType]) {{ v.DataType = memo[v.DataType]; n++; }} }}
+ foreach (var v in outs) {{ if (v.DataType != null && has[v.DataType]) {{ v.DataType = memo[v.DataType]; n++; }} }}
  int m = 0;
- Action<string, string, int, int, string> setMap = (unit, label, idx, cnt, expr) => {{
-  var node = eSpace.ServerActions.Named(unit).Nodes.OfType<OutSystems.Model.Logic.Nodes.IAssignNode>().Single(x => x.Label == label);
-  if (node.Assignments.Count() != cnt) {{ throw new Exception(unit + "/" + label + " has " + node.Assignments.Count() + " assignments, the dump had " + cnt); }}
-  node.Assignments.ElementAt(idx).SetValue(expr);
-  m++;
- }};
 {maps}
  {final}
 }}'''
@@ -3188,7 +3435,7 @@ def cmd_next_audit(a):
     dumps = Path(a.reactive_dumps) if a.reactive_dumps else run / "dumps" / "reactive"
     tools = Path(__file__).resolve().parent / "t2r_tools.py"
     import run_paths
-    env = dict(os.environ, CLAUDE_PROJECT_DIR=str(run_paths.project_of(run)))
+    env = dict(os.environ, T2R_PROJECT_DIR=str(run_paths.project_of(run)))
     r = subprocess.run([sys.executable, str(tools), "changed-units", "--run-dir", str(run)] + (["--since-whole"] if a.final else []),
                        capture_output=True, text=True, env=env)
     if r.returncode != 0:
@@ -3287,7 +3534,7 @@ def cmd_resume_brief(a):
     import t2r_tools
     tools = Path(__file__).resolve().parent / "t2r_tools.py"
     import run_paths
-    env = dict(os.environ, CLAUDE_PROJECT_DIR=str(run_paths.project_of(run)))
+    env = dict(os.environ, T2R_PROJECT_DIR=str(run_paths.project_of(run)))
     sub = lambda *args: _json_of(subprocess.run([sys.executable, str(tools), *args], capture_output=True, text=True, env=env))
     mod = jload(str(run / "module.json"), "module.json") if (run / "module.json").is_file() else {}
     la = run / "last-apply"
@@ -3332,8 +3579,9 @@ def cmd_resume_brief(a):
          "openDefects": next((h for h in reversed(hist) if isinstance(h, list)), []),
          "pastAttemptBudget": spent_keys,
          "startupQuestion": ({"asked": True} if asked is not None else
-                             {"asked": False, "next": "not sent yet: send the one T2R-QUESTION message now (SKILL.md § 1, step 6), "
-                                                      "then go on in the same turn"}),
+                             {"asked": False, "nothingToAsk": True} if _read_json_obj(run / STARTUP_QUESTION).get("ask") is False else
+                             {"asked": False, "next": "not sent yet: run `t2r_tools startup-question` and post its `message` (first line "
+                                                      "T2R-QUESTION:) as it is as your final message, then end the turn (SKILL.md § 1, step 6)"}),
          "agentsWithNoReturnYet": flying,
          "mergeGate": {k: gate.get(k) for k in ("wouldAllow", "reason")},
          "unitsNeedingAudit": {"units": changed.get("units"), "reviewApplies": [r.get("apply") for r in changed.get("reviewApplies") or []],
@@ -3347,6 +3595,8 @@ def cmd_resume_brief(a):
          "sessionTokenUse": "pass it as the top-level sessionToken argument of every Service Studio call; never send PLACEHOLDER or leave it out "
                             "(the hook that refills one is refused in auto mode); never write it to a file, the change log or a message",
          "loadTools": "ToolSearch select:" + ",".join("mcp__servicestudio__" + t for t in TOOLS_TO_LOAD),
+         "loadToolsUse": "where the agent runtime defers MCP tools, load these before the first Service Studio call (the line is in Claude "
+                         "Code's ToolSearch form; another runtime loads the same tools its own way, or already has them)",
          "next": "read the last changelog lines and the open plan lines, run gate-check/next-audit as the state says; reread a reference file only for the step you are on"})
 
 
@@ -3586,7 +3836,7 @@ def role_packets(a, run, units, paths):
     gof = {u: g["id"] for g in eg.get("groups") or [] for u in g.get("units") or []}
     groups = {}
     for u in picked:  # an error group's units stay in one shard, so its errors can be closed there
-        groups.setdefault(gof.get(u) or re.split(r"[_/]", u, 1)[0], []).append(u)
+        groups.setdefault(gof.get(u) or re.split(r"[_/]", u, maxsplit=1)[0], []).append(u)
     n = max(1, -(-len(picked) // size))
     bins = [[] for _ in range(n)]
     for g in sorted([g[i:i + size] for g in groups.values() for i in range(0, len(g), size)], key=lambda g: -len(g)):
@@ -3661,7 +3911,8 @@ def cmd_build_packets(a):
         return (solve_packets if a.role == "solve" else review_packets)(a, run, paths)
     catalog = jload(a.catalog, "catalog") if a.catalog else {"strip": {}}
     known = jload(a.known, "known-classes file") if a.known else []
-    dumps = load_server_dumps(a.dumps) if a.dumps else {}
+    if a.dumps:
+        load_server_dumps(a.dumps)   # refuses an unreadable dumps file before any packet is written
     if a.scope == "delta" and getattr(a, "changed", None) and a.role == "security":
         ch = jload(a.changed, "changed-units output")
         # the changed units and their neighbours, not every unit of --units
@@ -3742,7 +3993,7 @@ def cmd_build_packets(a):
               "screenGuarded": [{"action": u, "why": guarded[u]} for u in names if u in guarded],
               "scanJudge": [{k: f.get(k) for k in ("class", "unit", "evidence")} for f in judge if f.get("unit") in names],
               "unverifiedDumps": [u for u in names if u in unverified],
-              "validation": [], "helperResults": [], "dataExposure": str(run / "dataexposure.json"),
+              "validation": [], "helperResults": [], "dataExposure": str(run / "dataexposure.json") if (run / "dataexposure.json").is_file() else None,
               "note": note % (i, len(plan)) if "%d" in note else note}
         p = run / ("packet-security-%dof%d.json" % (i, len(plan)) if len(plan) > 1 else "packet-security.json")
         archive_packet(run, p)
@@ -3824,7 +4075,7 @@ def cmd_open_findings(a):
 def cmd_gate_check(a):
     here = Path(__file__).resolve().parent
     proj = Path(a.project_dir) if a.project_dir else project_dir()
-    env = dict(os.environ, CLAUDE_PROJECT_DIR=str(proj), T2R_GATE_DRYRUN="1")
+    env = dict(os.environ, T2R_PROJECT_DIR=str(proj), T2R_GATE_DRYRUN="1")
     r = subprocess.run([sys.executable, str(here / "merge_gate.py")], input=json.dumps({"tool_name": "mcp__x__omlMerge"}), capture_output=True, text=True, env=env)
     msg = (r.stderr or "").strip()
     out({"wouldAllow": r.returncode == 0, "reason": msg.replace("omlMerge blocked: ", "") or None if r.returncode else None,
@@ -3988,8 +4239,17 @@ def scope_changes(a):
 
 
 def cmd_runtime_scope(a):
-    units = set(jload(a.units, "units file")["units"])
-    screens = jload(a.screens, "screens file")
+    """runtime-scope: the screens the next runtime pass has to open, and whether it is a visual or a behaviour pass. Every input
+    defaults to the run folder (units.json, screens.json, dumps/reactive; --paths to the dump files split-bulk wrote), so a plain
+    `t2r_tools runtime-scope` is the normal call. --paths, when given, is a JSON object {unit: {"kind": screen|block|client|server,
+    "path": <dump file>}}, the shape dump_paths builds."""
+    run = run_dir_of(argparse.Namespace())
+    dumps = a.dumps or str(run / "dumps" / "reactive")
+    for label, val, default in (("--units", a.units, run / "units.json"), ("--screens", a.screens, run / "screens.json")):
+        if not val and not default.is_file():
+            bad(f"{label}: no {default.name} in {run} (enum-to-units writes it); give {label}")
+    units = set(jload(a.units or str(run / "units.json"), "units file")["units"])
+    screens = jload(a.screens or str(run / "screens.json"), "screens file")
     ch, through, window_note = scope_changes(a)
     changed = set(ch.get("changedUnits") or []) | set(ch.get("units") or []) | set(ch.get("alreadyAudited") or [])
     rows = ch.get("applies") if isinstance(ch.get("applies"), list) else []
@@ -4005,13 +4265,20 @@ def cmd_runtime_scope(a):
         _scope_out({"screens": [], "mode": "behaviour", "note": "no changed units: nothing to retest" + tail}, through)
     mode = pass_mode(rows)
     refs = {}
-    for name, d in load_server_dumps(a.dumps).items():
+    for name, d in load_server_dumps(dumps).items():
         refs[name] = {m.group(1) for n in d["nodes"].values() for m in re.finditer(r"action=(\w+)", n)}
-    paths = jload(a.paths, "paths file")
+    paths = jload(a.paths, "paths file") if a.paths else dump_paths(dumps)
+    # What makes a screen reach a unit: a block it places, an action it calls, a screen it opens. Not quoted text (a label "Projects"
+    # is no reference), and not a screen a block links to: every screen that places the menu would otherwise reach every screen the
+    # menu opens. One run re-tested five screens for a change to one, because of a label and the menu's links.
+    screen_set = set(screens)
     for name, v in paths.items():
         if v.get("kind") in ("screen", "block", "client") and v.get("path") and Path(v["path"]).is_file():
             text = Path(v["path"]).read_text(encoding="utf-8")
-            refs[name] = {m.group(1) for m in re.finditer(r'\.Named\("([^"]+)"\)', text)} & units | {u for u in units if re.search(r"\b%s\b" % re.escape(u), text) and u != name and len(u) > 3}
+            bare = re.sub(r'"(?:[^"]|"")*"', '""', text)
+            targets = units - screen_set if v.get("kind") == "block" else units
+            refs[name] = ({m.group(1) for m in re.finditer(r'\.Named\("([^"]+)"\)', text)} & targets
+                          | {u for u in targets if re.search(r"\b%s\b" % re.escape(u), bare) and u != name and len(u) > 3})
     reach = {}
 
     def reaches(u, seen=()):
@@ -4520,6 +4787,21 @@ def not_found_elements(run):
     return found
 
 
+DEP_ADDED = re.compile(r"^\s*[-*]?\s*dependency:\s*(\S+?)\s+added\b", re.I)
+
+
+def added_elements(run):
+    """The elements § 2 added with addDependency and logged as `dependency: <producer>.<element> added`, lower-cased and reduced to the
+    element's own name. A stand-in for one of them is not a reference for the user to add: the module has it, and rewiring the
+    stand-in (SKILL.md § 2) is the manager's work. Without this, a stand-in left in place for a while read as a missing reference and
+    went into the startup question."""
+    p = run / "changelog.md"
+    if not p.is_file():
+        return set()
+    return {re.split(r"[.\\]+", m.group(1).strip())[-1].lower()
+            for m in map(DEP_ADDED.match, p.read_text(encoding="utf-8", errors="replace").splitlines()) if m}
+
+
 # The producer plan the manager writes into each run's change log (reference/convert-producers-first.md, "Converting the producer first"):
 #   plan: convert C, B, A (requested: A; decided: …); done: C, B       the order, and the modules published before this run began
 #   plan-done: B = B_Reactive                                          written by B's own run when it published
@@ -4616,7 +4898,9 @@ def cmd_missing_refs(a):
     if a.from_plan:
         from_plan.update({n: a.from_plan for n in given})
     refs, stand_ins, noeq, parked_ins, plan_wait = {}, {}, {}, {}, {}
+    rewire = {}   # stand-ins whose element § 2 added: the manager rewires them, nothing to ask
     not_found = not_found_elements(run)
+    added = added_elements(run)
     later = modules_waiting_for_plan(run)
     for m in msgs:
         if not isinstance(m, dict):
@@ -4638,6 +4922,14 @@ def cmd_missing_refs(a):
             if unit and unit not in w["standIns"]:
                 w["standIns"].append(unit)
                 parked_ins[unit] = tp
+            continue
+        if name.lower() in added:
+            # § 2 added this element: the module has it, and rewiring the stand-in to it is the manager's work (SKILL.md § 2)
+            r = rewire.setdefault(rp, {"producer": rp, "traditionalProducer": tp, "elements": [], "standIns": []})
+            if name not in r["elements"]:
+                r["elements"].append(name)
+            if unit and unit not in r["standIns"]:
+                r["standIns"].append(unit)
             continue
         # § 2 searched for this element and found nothing: there is no reference for the user to add, and none will fix its errors
         searched = name.lower() in not_found
@@ -4669,8 +4961,8 @@ def cmd_missing_refs(a):
     awaiting, parked = [], []
     for e in errs:
         segs = [s for s in str(e.get("path") or e.get("ownerPath") or "").split("/") if s]
-        on = lambda units: (len(segs) >= 2 and segs[-2].startswith("ToBeFixed\\") and segs[-2].split("\\", 1)[1] in units
-                            or (e.get("unit") in units and segs[:1] == ["ToBeFixed"]))
+        on = lambda units, segs=segs, e=e: (len(segs) >= 2 and segs[-2].startswith("ToBeFixed\\") and segs[-2].split("\\", 1)[1] in units
+                                            or (e.get("unit") in units and segs[:1] == ["ToBeFixed"]))
         if e.get("symbol") in unknown or on(stand_ins):
             awaiting.append(e["id"])
         elif e.get("symbol") in plan_actions or on(parked_ins):
@@ -4688,7 +4980,8 @@ def cmd_missing_refs(a):
         parts.append("the producer the Traditional module takes " + ", ".join(u["element"] for u in unknown_l)
                      + " from (its Manage Dependencies names it), or its Reactive version")
     ask = (f"References to add in Service Studio (Manage Dependencies on {module}, then tell me): " + "; ".join(parts)) if parts else None
-    res = {"source": str(src), "refs": list(refs.values()), "noEquivalent": list(noeq.values()), "waitingForPlan": list(plan_wait.values()),
+    res = {"source": str(src), "refs": list(refs.values()), "addedNotRewired": list(rewire.values()),
+           "noEquivalent": list(noeq.values()), "waitingForPlan": list(plan_wait.values()),
            "unknownProducer": unknown_l,
            "notFoundByName": unsure_l, "referencesPresent": present, "confirmedMissing": sorted(confirmed),
            "confirmedFromPlan": dict(sorted(from_plan.items())), "awaiting": awaiting,
@@ -4699,9 +4992,12 @@ def cmd_missing_refs(a):
         nxt.append("notFoundByName: probe what the references the module has hold (referencesPresent; SKILL.md § 1 step 6, \"An action nothing "
                    "defines\"), fix the names one holds in the fix rounds, and only for the names none holds run missing-refs --confirmed-missing "
                    "<names>.")
+    if rewire:
+        nxt.append("addedNotRewired: § 2 added these elements but their stand-ins are still in place: rewire each stand-in to its element "
+                   "now, in one apply, before the survey goes on (SKILL.md § 2, reference/dependency-mappings.md); they are not asked.")
     if ask:
-        nxt.append("put `ask` in the one startup question (§ 1 step 6); error-groups leaves the awaiting errors out; when the user has "
-                   "added them: § 2 refresh, then missing-refs --resolved")
+        nxt.append("run `t2r_tools startup-question`: it puts `ask` in the one startup question (§ 1 step 6); error-groups leaves the "
+                   "awaiting errors out; when the user has added them: § 2 refresh, then missing-refs --resolved")
     if noeq:
         nxt.append("noEquivalent: § 2 searched for these and found nothing, so they are not in the question and their errors stay out of the "
                    "fix rounds (--resolved keeps them out); § 9 lists them as \"no Reactive equivalent found\"")
@@ -4710,7 +5006,8 @@ def cmd_missing_refs(a):
                    "their errors stay out of the fix rounds, § 9 lists them; when the plan has published them, plan-status lists this module "
                    "to take back (reference/convert-producers-first.md, \"Going back\")")
     out({**res, "awaitingCount": len(awaiting), "parkedCount": len(parked), "wrote": str(run / "missing-refs.json"),
-         "next": " ".join(nxt) or "nothing missing"})
+         "next": " ".join(nxt) or "no reference is missing: run `t2r_tools startup-question` next (the test account, allow rules and "
+                                  "domain may still need asking)"})
 
 
 def waiting_stand_ins(run):
@@ -5138,7 +5435,7 @@ def add_parsers(sp):
     p.add_argument("--resolved", action="store_true", help="the user added the references and § 2 refreshed them: their errors go back to error-groups")
     p.add_argument("--from-plan", help="with --confirmed-missing: the module of the producer plan, converted after this one, that holds those names "
                                        "(the Traditional module takes them from it): they wait for the plan, not for the user")
-    p = P("plan-status"); p.add_argument("--project-dir", help="the project folder (default: CLAUDE_PROJECT_DIR)")
+    p = P("plan-status"); p.add_argument("--project-dir", help="the project folder (default: T2R_PROJECT_DIR, else the runtime's project variable)")
     p = P("write-docs"); p.add_argument("--run-dir", help="the run folder (default: the current run, t2r-runs/current.json)")
     p = P("ui-diff"); p.add_argument("--after", required=True, help="the dumps folder split-bulk keeps current (<dumps>/reactive)")
     p.add_argument("--before", help="the first dumps of the run (default: <after>.pre, which split-bulk writes)")
@@ -5146,10 +5443,11 @@ def add_parsers(sp):
     p = P("fix-refs"); p.add_argument("--run-dir", required=True); p.add_argument("--return", dest="ret", required=True)
     p = P("gate-check"); p.add_argument("--project-dir")
     p = P("status"); p.add_argument("--run-dir")
-    p = P("runtime-scope"); p.add_argument("--units", required=True); p.add_argument("--screens", required=True)
+    p = P("runtime-scope"); p.add_argument("--units", help="default: <run>/units.json"); p.add_argument("--screens", help="default: <run>/screens.json")
     p.add_argument("--changed", help="only without a run folder: the saved output of changed-units. With one, the scope reads the applies "
                    "since the last runtime pass itself (changed-units --since-pass)")
-    p.add_argument("--dumps", required=True); p.add_argument("--paths", required=True)
+    p.add_argument("--dumps", help="the Reactive dumps folder (default: <run>/dumps/reactive)")
+    p.add_argument("--paths", help='a JSON object {unit: {"kind", "path"}} of dump files (default: the files split-bulk wrote under --dumps)')
     p = P("check-digest"); p.add_argument("--skill-dir"); p.add_argument("--update", action="store_true")
     p = P("needs-login"); p.add_argument("--run-dir", required=True)
     p = P("open-findings"); p.add_argument("--run-dir")
@@ -5165,6 +5463,11 @@ def add_parsers(sp):
     p.add_argument("--traditional", action="store_true", help="the Traditional survey: units, screen role sets and fingerprints in one call")
     p = P("enum-to-units"); p.add_argument("--result", required=True); p.add_argument("--run-dir", required=True)
     p.add_argument("--traditional", action="store_true", help="parse a gen-enum --traditional result into traditional.json")
+    p = P("gen-producer-usage"); p.add_argument("--run-dir")
+    p = P("startup-question"); p.add_argument("--run-dir")
+    p.add_argument("--module", help="the Reactive module's name (default: the run's module.json)")
+    p.add_argument("--traditional-module", help="the Traditional module's name (default: the run's module.json)")
+    p.add_argument("--account-given", action="store_true", help="the user typed a test account in this session: it is not asked again")
     for name in ("selector-check", "script-risks", "unplaced-blocks"):
         p = P(name); p.add_argument("--dumps", help="the Reactive dumps folder (default: <run>/dumps/reactive)")
         if name != "unplaced-blocks":
@@ -5194,7 +5497,7 @@ def _checks(a):
 def run(a):
     if a.cmd in ("selector-check", "script-risks", "unplaced-blocks", "replay-plan", "gen-ref"):
         return _checks(a)
-    {"needs-login": cmd_needs_login, "permissions-check": cmd_permissions_check, "open-findings": cmd_open_findings, "app-url": cmd_app_url, "gen-dump-all": cmd_gen_dump_all, "gen-dump": cmd_gen_dump, "gen-dump-ui": cmd_gen_dump_ui, "gen-dump-scripts": cmd_gen_dump_scripts, "split-bulk": cmd_split_bulk, "gen-catalog": cmd_gen_catalog, "catalog-from-scan": cmd_catalog_from_scan, "scan": cmd_scan, "gen-gate": cmd_gen_gate,
+    {"gen-producer-usage": cmd_gen_producer_usage, "startup-question": cmd_startup_question, "needs-login": cmd_needs_login, "permissions-check": cmd_permissions_check, "open-findings": cmd_open_findings, "app-url": cmd_app_url, "gen-dump-all": cmd_gen_dump_all, "gen-dump": cmd_gen_dump, "gen-dump-ui": cmd_gen_dump_ui, "gen-dump-scripts": cmd_gen_dump_scripts, "split-bulk": cmd_split_bulk, "gen-catalog": cmd_gen_catalog, "catalog-from-scan": cmd_catalog_from_scan, "scan": cmd_scan, "gen-gate": cmd_gen_gate,
      "gen-strip": cmd_gen_strip, "gen-narrow": cmd_gen_narrow, "gen-facts": cmd_gen_facts, "facts-from-read": cmd_facts_from_read, "names-exist": cmd_names_exist, "gen-layout": cmd_gen_layout, "gen-node-check": cmd_gen_node_check, "compact": cmd_compact, "unit-clusters": cmd_unit_clusters, "build-packets": cmd_build_packets,
      "gate-check": cmd_gate_check, "status": cmd_status, "runtime-scope": cmd_runtime_scope, "check-digest": cmd_check_digest,
      "gen-enum": cmd_gen_enum, "enum-to-units": cmd_enum_to_units, "baseline": cmd_baseline, "error-groups": cmd_error_groups, "missing-refs": cmd_missing_refs, "plan-status": cmd_plan_status, "write-docs": cmd_write_docs, "gen-leftovers": cmd_gen_leftovers,

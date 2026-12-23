@@ -225,17 +225,20 @@ class Installer(unittest.TestCase):
 
     def ready(self):
         (self.home / ".copilot").mkdir(parents=True, exist_ok=True)
-        (self.home / ".copilot" / "t2r-models.json").write_text(json.dumps({"standard": "model-s", "light": "model-l"}))
         sk = self.home / ".copilot" / "skills" / install.SKILL
         sk.mkdir(parents=True, exist_ok=True)
         (sk / "SKILL.md").write_text("x")
 
-    def test_the_security_analyst_never_runs_on_an_unset_model(self):
-        rc, out = self.inst()
-        self.assertEqual(rc, 1)
-        self.assertIn("gates every merge", out)
+    def test_every_agent_runs_on_the_session_model(self):
+        # the model the user picks for the conversion runs every agent: no agent file pins one, under either runtime
+        for f in sorted((HERE.parents[2] / "agents").glob("t2r-*.md")):
+            fm = f.read_text(encoding="utf-8").split("\n---", 1)[0]
+            self.assertEqual(re.findall(r"^model:[ \t]*(.*)$", fm, re.M), ["inherit"], f.name)
         self.ready()
+        (self.home / ".copilot" / "t2r-models.json").write_text(json.dumps({"standard": "model-s"}))   # an older install's tiers
         self.assertEqual(self.inst()[0], 0)
+        for a in (self.home / ".copilot" / "agents").glob("t2r-*.agent.md"):
+            self.assertNotIn("\nmodel:", a.read_text(encoding="utf-8").split("\n---", 1)[0], a.name)
         self.assertEqual(self.inst("--check")[0], 0)  # idempotent: a second check finds nothing to change
 
     def test_agents_are_converted_for_copilot(self):
@@ -244,11 +247,9 @@ class Installer(unittest.TestCase):
         a = (self.home / ".copilot" / "agents" / "t2r-security-analyst.agent.md").read_text(encoding="utf-8")
         fm = a.split("---")[1]
         self.assertIn('tools: ["view", "grep", "glob"]', fm)
-        self.assertIn('model: "model-s"', fm)
         self.assertNotIn("hooks:", fm)
         d = (self.home / ".copilot" / "agents" / "t2r-unit-dumper.agent.md").read_text(encoding="utf-8")
         self.assertIn("servicestudio-getServerAction", d.split("---")[1])
-        self.assertIn('model: "model-l"', d)
         self.assertIn("servicestudio-mcp-oml/SKILL.md", (self.home / ".copilot" / "agents" / "t2r-logic-analyst.agent.md").read_text(encoding="utf-8"))
 
     def test_the_hooks_file_carries_the_gates_with_their_tool_filters(self):
@@ -272,6 +273,30 @@ class Installer(unittest.TestCase):
         have = {(e, s) for e, s, *_ in install.HOOK_TABLE}
         self.assertFalse(want - have, f"frontmatter hooks with no Copilot row: {sorted(want - have)}")
 
+    def test_each_mcp_hook_covers_the_same_tools_in_both_runtimes(self):
+        # the getDataExposure route was added to the Copilot table only once, so under Claude Code nothing saved dataexposure.json
+        fm = (HERE.parent / "SKILL.md").read_text(encoding="utf-8").split("\n---", 1)[0]
+        claude, event, tools = {}, None, None
+        for line in fm.split("\nhooks:\n", 1)[1].splitlines():
+            m = re.match(r"^  (\w+):\s*$", line)
+            if m:
+                event = m.group(1)
+            m = re.match(r'^\s*- matcher: "(.*)"', line)
+            if m:
+                tools = set(re.findall(r"mcp__\.\*__(\w+)", m.group(1)))
+            for sc in re.findall(r'(?:hook\.sh|bash "\$s") (\w+)', line):
+                if tools:
+                    claude.setdefault((event, sc), set()).update(tools)
+        copilot = {}
+        for e, sc, ts, *_ in install.HOOK_TABLE:
+            builtin = set(install.COPILOT_TOOLS.values()) | {"task"}   # Copilot's own tools (task is its Agent)
+            mcp = {t for t in (ts or "").split("|") if t and t[0].islower() and t not in builtin}
+            if mcp:
+                copilot.setdefault((e, sc), set()).update(mcp)
+        for k in sorted(set(claude) & set(copilot)):
+            self.assertEqual(claude[k], copilot[k], k)
+        self.assertIn("getDataExposure", claude[("PostToolUse", "run_log")])
+
     def test_copilot_denies_exactly_the_tools_the_frontmatter_disallows(self):
         # Copilot CLI has no disallowed-tools: the hooks file stands in for it (the frontmatter disallows none today, so nothing is denied).
         fm = (HERE.parent / "SKILL.md").read_text(encoding="utf-8").split("\n---", 1)[0]
@@ -290,6 +315,10 @@ class HookSh(unittest.TestCase):
     def test_only_runs_the_hook_for_the_tools_it_names(self):
         self.assertEqual(self.sh(json.dumps({"tool_name": "servicestudio-convertToReactive", "tool_input": {}}), "deny_tool", "--only", "convertToReactive")[0], 2)
         self.assertEqual(self.sh(json.dumps({"tool_name": "bash", "tool_input": {"command": "ls"}}), "deny_tool", "--only", "convertToReactive")[0], 0)
+        # a command that merely mentions the tool is not that tool
+        mention = json.dumps({"tool_name": "bash", "tool_input": {"command": 'echo "convertToReactive"'}})
+        self.assertEqual(self.sh(mention, "deny_tool", "--only", "convertToReactive")[0], 0)
+        self.assertEqual(self.sh(json.dumps({"tool_name": "mcp__servicestudio__convertToReactive", "tool_input": {}}), "deny_tool", "--only", "convertToReactive")[0], 2)
 
 
 if __name__ == "__main__":

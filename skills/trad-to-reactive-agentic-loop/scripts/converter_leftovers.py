@@ -18,7 +18,7 @@ saving apply; the merge gate counts the apply as changing no unit (deleting unus
 
 Dropped use: a converter mock nothing calls whose name the Traditional module uses (a widget argument such as a chart's
 `ChartFormat=ChartFormat_Init(...)`, a call, an output read) is no leftover: the conversion dropped that use, and the Reactive widget lost
-what the function gave it (seen in a real run: the charts lost their format, and the mock was deleted as unused). candidates() keeps it,
+what the function gave it (a chart loses its format, and deleting the mock as unused would hide that). candidates() keeps it,
 and error-groups lists it as a `lost-use` gap (traditional_uses).
 
 Lost wiring: an unused server action named `<Owner>_<Action>Srv` (cut at 50 characters) is the server half of a Traditional screen

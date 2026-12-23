@@ -9,6 +9,8 @@ import json, os, subprocess, sys, unittest
 from pathlib import Path
 
 from test_run_rules import SKILL_DIR, Project, tool, APPLY, LOG
+import sys as _sys, os as _os; _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))  # noqa: E401,E402
+import t2r_layout  # noqa: E402,F401  (tests/t2r_layout.py: scripts start from their compiled files)
 
 SCRIPTS = SKILL_DIR / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -289,8 +291,8 @@ class Recovery(Project):
     def test_run_log_keeps_a_checkpoint_of_the_newest_saving_apply(self):
         oml = self.root / "x-out.oml"
         oml.write_bytes(b"OML-BYTES")
-        (self.run_ / "module.json").write_text(json.dumps({"key": "a729c968-9085-46bc-b93b-044c8d9bba2b", "name": "S", "active": True}))
-        e = {"tool_name": APPLY, "tool_input": {"input": {"eSpaceName": "Window 1+2/a729c968908546bcb93b044c8d9bba2b", "code": "eSpace => { }"}},
+        (self.run_ / "module.json").write_text(json.dumps({"key": "0badc0de-1111-4222-8333-444455556666", "name": "S", "active": True}))
+        e = {"tool_name": APPLY, "tool_input": {"input": {"eSpaceName": "Window 1+2/0badc0de111142228333444455556666", "code": "eSpace => { }"}},
              "tool_response": {"exceptionMessage": "", "mutatedOmlPath": str(oml), "validationMessages": []}}
         r = subprocess.run([sys.executable, str(LOG)], input=json.dumps(e), capture_output=True, text=True,
                            env={**os.environ, "CLAUDE_PROJECT_DIR": str(self.root)})
@@ -321,9 +323,9 @@ class SpilledRead(Project):
 class Names(unittest.TestCase):
     def test_a_module_is_named_by_its_name_key_or_tab_id(self):
         import run_scope as r
-        m = {"name": "Mod_Reactive", "key": "a729c968-9085-46bc-b93b-044c8d9bba2b"}
-        yes = ["mod_reactive", "a729c968-9085-46bc-b93b-044c8d9bba2b", "a729c968908546bcb93b044c8d9bba2b",
-               "Window 1+2/a729c968908546bcb93b044c8d9bba2b"]
+        m = {"name": "Mod_Reactive", "key": "0badc0de-1111-4222-8333-444455556666"}
+        yes = ["mod_reactive", "0badc0de-1111-4222-8333-444455556666", "0badc0de111142228333444455556666",
+               "Window 1+2/0badc0de111142228333444455556666"]
         no = ["Other", "Window 1+1/0b6364b6fe67451bbc32be1b74575089", ""]
         self.assertEqual([r.names_module(x, m) for x in yes], [True] * 4)
         self.assertEqual([r.names_module(x, m) for x in no], [False] * 3)

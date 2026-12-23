@@ -25,8 +25,7 @@ session id, so the run's own work can arrive from a session that does not own it
 would let it through. The merge gate and the apply guard use this to block a merge or an apply of the run's module from such a
 session (`reset-run --resume` in the new session hands the run over) instead of letting it pass unguarded.
 """
-import json, os
-from pathlib import Path
+import json
 
 import run_paths
 

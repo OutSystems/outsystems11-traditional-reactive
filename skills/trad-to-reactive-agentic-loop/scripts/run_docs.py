@@ -30,7 +30,7 @@ import run_paths  # noqa: E402
 
 DOCS = ("plan.md", "decisions.md", "screens.md", "security-review.md", "HANDOFF.md", "parity-report.md", "summary.md", "log.md")
 TAG = re.compile(r"^[-*\s]*([a-z][a-z -]{1,24}?):\s*(.*)$", re.I)
-JUDGMENT = ("unattended", "contested", "user-accepted", "user-reported", "reconciled", "needs-user")
+JUDGMENT = ("unattended", "contested", "user-accepted", "user-reported", "reconciled", "needs-user", "check-bug")
 
 
 # ------------------------------------------------------------------ reading
@@ -226,7 +226,8 @@ def e_ts(e):
 def doc_decisions(ctx):
     out = header(ctx, "Decisions", "Every judgment call the run logged, in order, with its reason.")
     labels = {"unattended": "Taken for you", "contested": "Finding contested", "user-accepted": "Accepted by the user",
-              "user-reported": "Reported by the user", "reconciled": "Reconciled", "needs-user": "Left to you"}
+              "user-reported": "Reported by the user", "reconciled": "Reconciled", "needs-user": "Left to you",
+              "check-bug": "Confirmed by screenshot (the check was wrong)"}
     rows = [f"**{labels[t]}**: {x}" for t, x in ctx.tags if t in JUDGMENT]
     rows += [f"**Plan**: {x}" for t, x in ctx.tags if t == "plan" and re.match(r"convert\s.+\(requested\b", x, re.I)][-1:]
     rows += [f"**Fast path claimed**: {x}" for x in ctx.report.get("fastpath") or [] if isinstance(x, str)]
@@ -259,9 +260,15 @@ def doc_screens(ctx):
     units = {u.get("name"): u for u in ctx.report.get("units") or [] if isinstance(u, dict) and u.get("kind") == "Screen"}
     attention = [a for a in ctx.report.get("attention") or [] if isinstance(a, dict)]
     rt = _runtime_by_screen(ctx)
+    try:   # a check-bug a later pass judged a defect is no longer confirmed: it shows as a failure again (merge_gate, the same rule)
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import merge_gate
+        reopened = merge_gate.reopened_check_bugs(ctx.run)
+    except Exception:
+        reopened = set()
     lines_by = {}
     for t, x in ctx.tags:
-        if t in ("fixed", "left", "needs-user", "rewired", "gap", "security-removed", "contested", "user-reported", "parity"):
+        if t in ("fixed", "left", "needs-user", "rewired", "gap", "security-removed", "contested", "user-reported", "parity", "check-bug"):
             for n in _names(x, ctx.screens):
                 lines_by.setdefault(n, []).append((t, x))
     quiet = []
@@ -281,10 +288,16 @@ def doc_screens(ctx):
         needs = [f"[{a.get('sev', '?')}] {a.get('title')}: {a.get('do') or a.get('why') or ''}".rstrip(": ")
                  for a in attention if a.get("unit") == s]
         needs += [x for t, x in lines_by.get(s, []) if t in ("left", "needs-user", "gap")]
+        confirmed = [x for t, x in lines_by.get(s, []) if t == "check-bug"
+                     and re.split(r"\s+(?:\u2014|-{1,2})\s+", x, maxsplit=1)[0].strip().lower() not in reopened]
+        if confirmed:
+            out += ["Confirmed by screenshot (the check asserted the wrong thing; the behaviour works):", *bullets(confirmed, ""), ""]
         r = rt.get(s)
         if r:
-            if r[1]:
-                needs.append(f"runtime: {len(r[1])} behaviour(s) failed in the last pass: {', '.join(r[1][:6])}")
+            ok = {re.split(r"\s+(?:\u2014|-{1,2})\s+", x, maxsplit=1)[0].strip().lower() for x in confirmed}
+            failed = [n for n in r[1] if str(n).lower() not in ok]
+            if failed:
+                needs.append(f"runtime: {len(failed)} behaviour(s) failed in the last pass: {', '.join(failed[:6])}")
             if r[3]:
                 needs.append(f"looks different from the Traditional screen: {r[3]} visual difference(s) in the last pass (parity-report.md)")
             out.append(f"Runtime, last pass: {r[0]} passed, {len(r[1])} failed, {r[2]} skipped.")

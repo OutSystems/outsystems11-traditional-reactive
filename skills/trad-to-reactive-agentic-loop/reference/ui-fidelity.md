@@ -34,7 +34,7 @@ an analyst's finding, the manager reading a screenshot):
 | Where a popup sits (`popup-geometry`) | its centre and size off by at most max(40 px, 25 % of the Traditional size) |
 
 `drive.js` applies it when it writes `visual-diff.json` (its `tolerance` field says which numbers ran); the user can change any of them
-in `~/.claude/t2r-runtime.json` as `"visualTolerance": {"widthPx": …, "heightPx": …, "ratio": …, "fontPx": …, "gapPx": …, "alignPx": …, "lookShare": …, "popupPx": …}`.
+in `~/.t2r/runtime.json` as `"visualTolerance": {"widthPx": …, "heightPx": …, "ratio": …, "fontPx": …, "gapPx": …, "alignPx": …, "lookShare": …, "popupPx": …}`.
 
 - **A measured size, font, gap or edge difference inside the tolerance is no finding**: a difference of that kind is a `parity` finding
   when the capture flags it (`size`, `font-size`, `spacing`, `alignment`), with the two measurements from `visual-diff.json`. A
@@ -94,6 +94,11 @@ single intended declaration (usually the Traditional `width:auto;height:auto;`).
 model: any widget with both a `CustomStyle` and a `style` extended property.
 
 ## Method
+0. **Start from `priorFindings`** (in the CSS trial's packet, the run's only packet after the first): what the first round reported and what the manager logged about each
+   (`managerSaid`). Do not diagnose those differences again. One that is still there although a `fixed:` line says it was fixed is
+   reported with `repeatOf: <round>` and what the fix did not change; any other (nothing logged yet, waiting for a CSS trial, parked)
+   closes its errors with the earlier finding as it was, `repeatOf: <round>`. The round's work is the differences that are new or that
+   a fix made worse. (Without it, half of a run's second and third rounds re-derived the first round's findings.)
 1. Enumerate widgets in the Traditional unit that carry any sizing/layout property above.
 2. For each, find its counterpart in the Reactive dump (by name/position/mapping).
 3. If the Reactive counterpart's rendered size differs beyond the tolerance (the capture's flag says so), propose the
@@ -162,8 +167,9 @@ A style fix is proposed as CSS (`proposedEdit.css`: plain rules, `selector { pro
 `@import`, no markup; `check-analyst` refuses the rest). Before anything is applied, `t2r_tools collect-css` puts the CSS of your return
 in one trial file, the runtime tester runs the paired capture with it added to every Reactive page (`T2R_TRY_CSS`, nothing published),
 and you get the trial capture as a packet (`trial` in it): keep the CSS whose errors are gone, change the CSS whose errors remain, and
-say what still differs. At most two trial rounds; then the manager applies the CSS that worked as one style-only block
-(`gen-css --layout`), merges and publishes once. A change that is not CSS (a widget, a property, a block) still comes as a lambda.
+say what still differs. There is one trial per run, so in its judgement keep each rule that closed its errors exactly as it was tried
+and drop the others (a changed rule would go in untried); list what still differs in `openErrors`, with no new diagnosis. The manager
+applies the kept CSS as one style-only block (`gen-css --layout`), merges and publishes once, and logs what still differs as `left:`. A change that is not CSS (a widget, a property, a block) still comes as a lambda.
 
 ## Output
 Every `parity` finding you can fix carries the fix: CSS in `proposedEdit.css` (above) or the full lambda (`proposedEdit.modelApiLambda`)

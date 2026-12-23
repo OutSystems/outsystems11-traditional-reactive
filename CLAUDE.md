@@ -10,8 +10,9 @@ From `skills/trad-to-reactive-agentic-loop/`:
 
 ```
 python -m unittest discover -s tests -v
-bash tests/test_hook_resolver.sh
 ```
+
+That is the whole suite; the hook-command cases run bash themselves (Git Bash on Windows) and are skipped without it.
 
 Use `python`: on Windows `python3` is often a Microsoft Store stub that fails.
 

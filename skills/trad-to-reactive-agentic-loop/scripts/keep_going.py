@@ -11,17 +11,24 @@ AND a merge is available: one left in the segment under the loop bounds, or the 
     (<module>/state/stops.log) in this segment: the run stopped on a bound and the report says so;
   - the manager's last two mutation calls (applyModelApiCode, omlMerge, omlPublish) were refused by the same PreToolUse guard
     with nothing successful after (gate_stuck): the run is stopped on a gate block and the report says so;
-  (the run's one question, a line `T2R-QUESTION: ...` for the startup runtime inputs or references, SKILL.md section 1 step 6, does
-    not end the turn: it is sent and the work goes on. A turn that ends on it is blocked like one that ends on a plan; the first time
-    it is seen is kept in <module>/state/keep-going.json (hook-protected), and a second one is told it was already asked;)
+  - the last message is the run's one question, a line `T2R-QUESTION: ...` (SKILL.md section 1 step 6), the first time it is asked:
+    the question ends the turn and the run goes on when the user's answer arrives as the next prompt. A question can only be asked at
+    the end of a turn: a message in the middle of one may be shown to the user only as the model's narration, which nobody can answer
+    (the question then goes out as a "thought" while the run goes on). The first time it is seen is kept in
+    <module>/state/keep-going.json (hook-protected); a later turn that ends on it again is told it was already asked;
   - a t2r-* agent launched in the background is still running (capture_return.in_flight): then the last message must carry a line
     `T2R-WAITING: <agent types>` so the user sees what runs (blocked once without it);
   - the loop guard: after MAX_BLOCKS blocks in a row that the model answered by stopping again (stop_hook_active), the turn ends and
     the release is logged in keep-going.json.
+Whenever the turn could end, one more check (sessions_left): once the § 9 report is rendered (report.md newer than the last apply), an
+edit session that run_log.py recorded as open (edit-sessions.json) blocks the end until `endOmlEditSession` closes it. It is the run's
+last step: a merge or a publish does not end a session, and one left open keeps the module checked out for the next caller. The
+run's module is left out while it holds applies no merge took (ending the session would discard them; the report says so).
 
 Never blocks on its own failure: any error, or a block count it cannot save, lets the turn end (exit 0, message on stderr). Never
-blocks when the user's newest prompt is an order to stop, pause, wait or hold (is_halt: not one that only mentions the word, as
-"don't stop to ask me" or "wait for the tests" do). Outside the run (no run folder, after end-run, another session's run, a
+blocks when the user's newest prompt (a message typed while the agent works counts) is an order to stop, pause, wait or hold, or asks
+the agent to wait for the user's answer (is_halt: not one that only mentions the word, as "don't stop to ask me" or "wait for the
+tests" do). Outside the run (no run folder, after end-run, another session's run, a
 subagent's event) it does nothing.
 """
 import json, re, sys, time
@@ -103,11 +110,20 @@ HALT_NEGATED = re.compile(r"(?:\b(?:don['’]?t|doesn['’]?t|didn['’]?t|won['
                           r"|\bno\s+need\s+to)\s+(?:\w+\s+){0,3}?(?:stop|paus|halt|hold|wait)", re.I)
 HALT_QUESTION = re.compile(r"^\W*(?:why|what|how|when|where|who|did|does|is|are|was|were)\b", re.I)
 HALT_WORDS = 8
+# The user asks the agent to stop and wait for their answer ("…not stopping to ask the question and waiting for my answer"): an order to end the turn, even inside a sentence that also holds a negation. "don't ask me", "without asking me" are not.
+WAIT_FOR_ANSWER = re.compile(r"\bwait(?:ing)?\s+for\s+(?:my|an?|the|your)\s+(?:answer|reply|response|input)\b|\bstop(?:ping)?\s+(?:and|to)\s+ask\b"
+                             r"|\bactually\s+ask\b|\bask\s+me\s+(?:the|first|before)\b", re.I)
+# a negation right before the phrase ("don't stop to ask me", "no need to wait for my answer") turns it into the opposite
+ASK_NEGATED_BEFORE = re.compile(r"(?:\b(?:don['’]?t|do\s+not|never|no\s+need\s+to|without)\s+(?:\w+\s+){0,2})$", re.I)
 
 
 def is_halt(prompt):
-    """True when the user's prompt is an order to stop the run now (see STOP_WORD above)."""
+    """True when the user's prompt is an order to stop the run now (see STOP_WORD above), or asks the agent to stop and wait for the
+    user's answer (WAIT_FOR_ANSWER)."""
     p = str(prompt or "").strip()
+    m = WAIT_FOR_ANSWER.search(p)
+    if m and not ASK_NEGATED_BEFORE.search(p[:m.start()]):
+        return True
     if not p or HALT_NEGATED.search(p):
         return False
     if HALT_START.match(p):
@@ -187,11 +203,50 @@ def first_merge_pending(run, gate, state):
     return hist == [] and not gate.merges_spent(run, state)
 
 
+def unmerged_applies(run):
+    """True when the run's module holds a saving apply that no merge took (merges.log: the highest apply number a merge that was not
+    refused carried)."""
+    applies = run / "applies"
+    nums = [int(p.stem) for p in applies.glob("*.json") if p.stem.isdigit()] if applies.is_dir() else []
+    merged = 0
+    try:
+        for l in (run / "merges.log").read_text(encoding="utf-8").splitlines():
+            m = re.search(r"\bapplies=(\d+)\b.*\bmerged=(\w+)", l)
+            if m and m.group(2) != "false":
+                merged = max(merged, int(m.group(1)))
+    except OSError:
+        pass
+    return max(nums, default=0) > merged
+
+
+def sessions_left(run):
+    """The block reason when the § 9 report is rendered and an edit session is still open (run_log.edit-sessions.json); None otherwise.
+    A report older than the last apply is not the final one (a review request reopened the loop), so it asks for nothing yet."""
+    report = run / "report.md"
+    last = run / "last-apply"
+    try:
+        if not report.is_file() or (last.is_file() and last.stat().st_mtime > report.stat().st_mtime):
+            return None
+        import run_log
+        sessions = run_log.edit_sessions(run)
+    except Exception as e:
+        print(f"keep_going: the open edit-session check could not run ({type(e).__name__}: {str(e)[:200]})", file=sys.stderr)
+        return None
+    left = [m for m, s in sessions.items() if s.get("open") and not (s.get("run") and unmerged_applies(run))]
+    if not left:
+        return None
+    return (f"t2r run: the report is rendered and the edit session of {', '.join(left)} is still open. Call `endOmlEditSession` on "
+            f"{'each' if len(left) > 1 else 'it'} now (its `eSpaceName`, as you started it): every apply of the run's module is merged, "
+            "and the Traditional module was only read, so nothing is discarded (expect `discardedChanges: false`). A merge or a publish "
+            "never ends a session; one left open keeps the module checked out. Then the turn may end (SKILL.md section 9).")
+
+
 def decide(evt, run):
     """(block reason or None, note for the state log or None). The state file is updated by main()."""
     import os
     import run_paths
-    os.environ.setdefault("CLAUDE_PROJECT_DIR", str(run_paths.project_of(run)))
+    if not run_paths.env_project():
+        os.environ["T2R_PROJECT_DIR"] = str(run_paths.project_of(run))
     import merge_gate as gate, t2r_tools, capture_return
     state = run_paths.state_dir(run)
     st = load_state(state)
@@ -201,6 +256,27 @@ def decide(evt, run):
         capture_return.sweep(run, evt)   # a finished agent's return is saved before asking whether one still runs
     except Exception:
         pass
+
+    if QUESTION.search(text):
+        # The run's one question ends the turn: a message in the middle of a turn may reach the user only as narration, which they
+        # cannot answer. It may end the turn until the user has answered (a prompt typed after it was first asked); asking again
+        # after an answer is not a second question.
+        asked = st.get("questionAt")
+        answered = False
+        if asked:
+            try:
+                import t2r_extra
+                answered = t2r_extra.prompt_after(run, float(asked)) is not None
+            except Exception:
+                answered = False
+        if not answered:
+            if not asked:
+                st["questionAt"] = now
+                save_state(state, st)
+            return None, "the startup question ends the turn; the run goes on with the user's answer"
+        return ("t2r run: the run's one question (T2R-QUESTION) was already asked at "
+                f"{time.strftime('%Y-%m-%d %H:%M:%SZ', time.gmtime(asked))} and answered; anything else is decided by you (SKILL.md "
+                "section 0.5, log it `unattended:`). Go on with the open keys."), None
 
     keys, _ = t2r_tools.fixable_open(run, bounded=False)
     before_merge_1 = False
@@ -225,15 +301,6 @@ def decide(evt, run):
         types = ", ".join(sorted({t for t, _, _ in flying}))
         return (f"t2r run: {types} still running in the background. If you end the turn to wait, the last message needs one status line "
                 f"`T2R-WAITING: {types}` (what runs and what you do when it returns); never end on a plan or a question."), None
-    if QUESTION.search(text):
-        if not st.get("questionAt"):
-            st["questionAt"] = now
-            save_state(state, st)
-            return ("t2r run: the question is sent: go on with the open keys now. What needs the answer (the runtime test) waits; the "
-                    "answer arrives as a user message while you work (SKILL.md section 1 step 6). Never end the turn to wait for it."), None
-        return ("t2r run: the run's one question (T2R-QUESTION) was already asked at "
-                f"{time.strftime('%Y-%m-%d %H:%M:%SZ', time.gmtime(st['questionAt']))}; anything else is decided by you (SKILL.md section 0.5, "
-                "log it `unattended:`). Go on with the open keys."), None
     if before_merge_1:   # a stop with no automatic segment already returned above
         return ("t2r run: the first merge has not happened, so the run is not over. A merge the gate refuses is not a stop: "
                 "`t2r_tools gate-check` lists its reasons, and each is yours to resolve (an apply that fixes the unit then "
@@ -252,7 +319,8 @@ def decide(evt, run):
         nxt = f"{left} merge(s) are left in this segment: continue with section 5 (fix, merge, publish, test) now"
     return (f"t2r run: {len(keys)} fixable key(s) open ({shown}); {nxt}. Do not end the turn with a plan, a menu or a question "
             "(SKILL.md section 0.5). A user-reported defect is a key (`t2r_tools add-key`). The turn may end on a loop-bound stop, "
-            "or while a t2r agent runs (a line `T2R-WAITING: <agents>`); the startup question (`T2R-QUESTION: ...`) never ends it."), None
+            "while a t2r agent runs (a line `T2R-WAITING: <agents>`), or on the run's one startup question (`T2R-QUESTION: ...`) "
+            "until the user answers it."), None
 
 
 def main():
@@ -273,6 +341,8 @@ def main():
     import run_paths
     state = run_paths.state_dir(run)
     reason, note = decide(evt, run)
+    if reason is None:
+        reason = sessions_left(run)   # the run's last step: no edit session left open after the report
     st = load_state(state)
     if note:
         print(f"keep_going: {note}; the turn may end", file=sys.stderr)

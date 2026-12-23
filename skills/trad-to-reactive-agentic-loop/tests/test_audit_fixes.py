@@ -14,6 +14,8 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(SCRIPTS))
 from test_run_rules import Project, tool  # noqa: E402
 from test_merge_gate import GateCase, APPLY, w  # noqa: E402
+import sys as _sys, os as _os; _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))  # noqa: E401,E402
+import t2r_layout  # noqa: E402,F401  (tests/t2r_layout.py: scripts start from their compiled files)
 
 SAVED = {"exceptionMessage": "", "mutatedOmlPath": "C:/tmp/abc-out.oml", "validationMessages": []}
 

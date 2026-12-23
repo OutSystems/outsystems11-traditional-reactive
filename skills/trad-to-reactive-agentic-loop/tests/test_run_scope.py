@@ -378,5 +378,28 @@ class Helpers(unittest.TestCase):
         self.assertFalse(sm({"tool_input": {"eSpaceName": "ModB"}}, {"name": "ModA"}))
 
 
+
+class ProjectFolder(unittest.TestCase):
+    """run_paths.project_dir: a folder inside a skill is never the project (a command run from the skill's reference folder once made
+    <skill>/reference/t2r-runs/ and lost the run)."""
+    def project(self, cwd):
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+        import run_paths
+        saved = {k: os.environ.pop(k, None) for k in ("CLAUDE_PROJECT_DIR", "COPILOT_PROJECT_DIR")}
+        try:
+            return run_paths.project_dir({"cwd": cwd})
+        finally:
+            for k, v in saved.items():
+                if v is not None:
+                    os.environ[k] = v
+
+    def test_a_skill_folder_gives_the_folder_that_holds_its_claude_folder(self):
+        root = Path(tempfile.gettempdir()) / "proj"
+        self.assertEqual(self.project(str(root / ".claude" / "skills" / "s" / "reference")), root)
+        self.assertEqual(self.project(str(root / ".copilot" / "skills" / "s")), root)
+        self.assertEqual(self.project(str(root / "src")), root / "src")      # any other folder is taken as it is
+        self.assertEqual(self.project(str(root / ".claude")), root / ".claude")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -12,6 +12,13 @@ Rules for the content (SKILL.md section 9 lists what each part must say): put wh
 and how strongly, and end with what is **untested or needs a close look**. A change you did not make is not listed; a unit nothing
 changed in is listed with `status: "ok"` and no changes.
 
+`render-report` also refuses what the run's own records contradict:
+- `status: "ok"` on a unit that lists changes, or that a saving apply of the run changed (by the merge gate's rule, from `applies/`): give
+  it `fixed`, `partial` or `attention` and list the changes. When the apply only looked the unit up and left it as it was, say so in the
+  unit's `unchangedNote` instead.
+- `verdict` `complete` or `complete-with-notes` while the change log parks an item for the user (`needs-user:`, still open) or marks a
+  unit `not done:`: the run cannot be complete, so use `not-complete`, say why in `headline` and list each item in `attention`.
+
 ```jsonc
 {
   "verdict": "complete | complete-with-notes | not-complete | unsafe",   // required
@@ -33,7 +40,8 @@ changed in is listed with `status: "ok"` and no changes.
 
   "units": [                          // every screen, block, action, entity, structure, role, theme, … the run looked at
     { "kind": "Screen", "name": "<Screen>", "flow": "<Flow>",
-      "status": "ok | fixed | partial | attention",
+      "status": "ok | fixed | partial | attention",   // ok: nothing changed in it (render-report checks applies/)
+      "unchangedNote": "only with ok, when an apply named the unit but left it as it was: what that apply did",
       "summary": "one sentence",
       "verified": [ { "level": "runtime | audit | static | none", "text": "Opened with 12 rows; page 2 works" } ],
       "changes": [

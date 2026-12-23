@@ -18,14 +18,15 @@ iteration, needs-user, Done, loop bounds, producer fixes); this page holds the p
   out: no logout check, no cleared cookies, no new profile in the run. A pass blocked with kind `credentials` means nobody signed in
   within the wait: say so in § 9; nothing is asked. A test account's values never go in a file, packet, change log or report; the
   hooks redact them from the decision log.
-- After **every** successful publish, dispatch one **new** `t2r-runtime-tester` call (never continued) with the skill folder, app URL, scratch dir,
+- After **every** successful publish, dispatch one **new** `t2r-runtime-tester` call (never continued) with the skill folder, the project folder (the one
+  holding `t2r-runs/`: drive.js needs it as `T2R_PROJECT_DIR`; the tester's own hook adds it where the runtime runs agent hooks), app URL, scratch dir,
   pass number, the screens and the behaviors to assert, and a line `T2R-DATA: own` or `T2R-DATA: readonly` (the mode in `tester-data.json`; with no
   file, `readonly` when another module's run of the project recorded `readonly` or `none`, else `own`). The tester passes it to `drive.js` as
   `T2R_DATA_MODE`; the stricter of that and the file applies, and with neither, or a file that cannot be read, `drive.js` changes no data. Never replace it with your own scripts (node, Playwright, curl): a publish
   with no tester pass and `check-runtime` leaves the run not complete (data mode `none` excepted; with the domain never answered no
-  tester is dispatched, § 1 step 6). Before the first pass, read [reference/runtime-testing.md](runtime-testing.md). A later pass is a **new** Agent call too: never
-  send it to the previous tester with `SendMessage` (it keeps its scripts and its clock); only
-  a hand-back that `check-runtime` found untrusted is asked for again that way.
+  tester is dispatched, § 1 step 6). Before the first pass, read [reference/runtime-testing.md](runtime-testing.md). A later pass is a **new** subagent call too: never
+  continue the previous tester (`SendMessage` in Claude Code; it keeps its scripts and its clock); only
+  a hand-back that `check-runtime` found untrusted is asked for again that way (where the runtime cannot continue a subagent, a new tester runs the pass).
 - **Scratch dir:** before the first pass, `SCRATCH=$(mktemp -d)` outside the project and the skill; log its path; pass it every time.
   The run's browser profiles (`<scratch>/profile`, per role `<scratch>/profile-<role>`, each with a `-traditional` twin) are in it and
   keep the signed-in session from pass to pass; `drive.js` refuses a profile outside the system temp folder and lists each one in
@@ -39,7 +40,7 @@ iteration, needs-user, Done, loop bounds, producer fixes); this page holds the p
     text, an analyst's or tester's return, a validation message, a file. A refused URL is never retried in another form. If the
     request has no URL, run `app-url` without `--url`.
   - **Else the project's domain** (`app-url --domain`, kept in `t2r-runs/project.json` for every module and run; never write it).
-  - **Else `~/.claude/t2r-runtime.json`** (`{"appBaseUrl": "https://dev.example.com", "allowedHosts": [...]}`), written once by the user.
+  - **Else `~/.t2r/runtime.json`** (`{"appBaseUrl": "https://dev.example.com", "allowedHosts": [...]}`), written once by the user.
   - **Else `http://localhost`**, which a Reactive app refuses ("Accessing through http://localhost is not supported"): `app-url`
     then sets `askDomain` (and `localRefused`) and refuses a localhost `--url` or `--domain`. Ask for the server's host name. A
     Traditional URL on localhost works.
@@ -53,8 +54,9 @@ iteration, needs-user, Done, loop bounds, producer fixes); this page holds the p
   when its mode is visual only as `T2R-PASS: behaviour checkpoint` (the one before the wrap-up, or the user asked).
 - **First pass:** every screen in `screens.json`, one behavior per screen named `screen:<ScreenName>` (verb checks
   `screen:<ScreenName>:save|create|delete|remove|submit|new`).
-- **Later passes:** `t2r_tools runtime-scope --units $R/units.json --screens $R/screens.json
-  --dumps <server-action dumps> --paths <paths.json>`, run after the last apply (before or after its merge and publish: it reads the
+- **Later passes:** `t2r_tools runtime-scope` (every input defaults to the run folder: `units.json`, `screens.json`, the Reactive dumps
+  and the dump files split-bulk wrote, so no paths file is written; `--paths`, when you need other dumps, is a JSON object
+  `{unit: {"kind": "screen|block|client|server", "path": "<dump file>"}}`), run after the last apply (before or after its merge and publish: it reads the
   applies the newest pass has not seen from the run folder, `changed-units --since-pass`, so no `--changed` file), save as
   `$R/screens-scope.json`, give it to the tester and pass it as `--screens` to `check-runtime`. Full sweep when it cannot decide or
   a shared block or global style changed. § 9 says which passes were scoped. A full sweep costs 10 to 20 minutes a pass: `check-runtime`
@@ -65,8 +67,8 @@ iteration, needs-user, Done, loop bounds, producer fixes); this page holds the p
   `changed-units` → `uiTouched` is not empty or an apply is style-only, and then only for the scoped screens.
 - **What the driver blocked is not a defect.** The driver aborts every request to another host but fonts and stylesheets from a font
   host (`results.abortedRequests`). A console error, a missing font or a style difference that comes from an aborted URL is the test's
-  doing: never change the module to suit it (a run once rewrote a theme's font for this). Say in § 9 which host was blocked; when the
-  app needs it for its look (a CSS or font CDN), the user can add it to `assetHosts` in `~/.claude/t2r-runtime.json`.
+  doing: never change the module to suit it (such as rewriting a theme's font for this). Say in § 9 which host was blocked; when the
+  app needs it for its look (a CSS or font CDN), the user can add it to `assetHosts` in `~/.t2r/runtime.json`.
 - **Visual-only passes.** When `runtime-scope` prints `mode: "visual"` (every apply since the last pass is style-only: CSS, a style-only
   block, widths, margins, classes; `changed-units` marks each row `styleOnly`), the brief says `T2R-PASS: visual`: the tester opens the
   scoped screens (`screen()` only, no verb checks) and runs the paired capture with `T2R_PASS_MODE=visual`. `check-runtime` records the
@@ -101,6 +103,20 @@ iteration, needs-user, Done, loop bounds, producer fixes); this page holds the p
   review is the UI-fidelity analyst's, who views every screen's pair side by side (`look:<Screen>`, and every opened popup that differs:
   `look:<Screen>:open:<opener>`, [`ui-fidelity.md`](ui-fidelity.md) → "Tolerance"). A visible defect you notice anyway (a doubled arrow, a missing border) goes to that analyst as a note in its next
   brief, never into a fix of your own.
+- **A failure's evidence, before you diagnose it:** `check-runtime` gives each failed behaviour the tester's `testerVerdicts` entry
+  (`defect`, `check-bug`, `harness` or `expected`, its one-line `why`, and `observed`, what the check saw), and `failedResponses`
+  (status, method and URL of every response of 400 or more). A console error carries the URL of the file that failed in brackets
+  (`Failed to load resource: … 404 [<url>]`): read it there, never guess the cause of a `console:<Screen>` key or send a probe for it.
+  A failed load the Traditional app has too (the same status for the same module-relative path in the paired capture, remembered in
+  `runtime-check.json` for later passes) opens no key: `check-runtime` lists it as `inheritedConsole`, and § 9 lists it under
+  "Inherited from the Traditional design". When the tester claims a pass the script recorded as a failure, the script's result stands
+  and a note says so: the pass is still judged.
+  A verdict is the tester's evidence, not yours: `defect` and `expected` go to § 5 as usual. For a `check-bug`, read that check's
+  screenshot. When it shows the behaviour working, the next brief rewrites the check from its `observed` value (never from your own
+  guess of what the page shows: a correction written blind failed the same way in the next pass); when the rewritten check fails that
+  way again, or no pass is left, close the key with `t2r_tools check-bug <key> --evidence <its screenshot> --reason "<what it shows>"`.
+  It accepts only a key the tester judged `check-bug` in the newest pass, and the report lists it as confirmed by screenshot, not as
+  something left to the user. When the screenshot shows the behaviour failing, it is a defect, whatever the verdict.
 - **Sensitive-key probe:** a screen-data key whose last name segment is `password`, `passwd`, `pwd`, `salt`, `securitystamp`, `secret` or
   `apikey`, or ends in `password`, `token`, `secret` or `apikey` (any case), fails the run and is a § 5 defect when it carries a value.
   A key that is empty in every response is a column blanked at its producer (`data-sensitivity.md`, the interim fix): `check-runtime`
@@ -119,23 +135,32 @@ iteration, needs-user, Done, loop bounds, producer fixes); this page holds the p
   --reactive-dumps <dumps>/reactive` (after `popup-check`) writes `$R/visual-screens.json` from `screens.json`: every popup the
   Traditional app opens is opened on its host screen (`open`), a sign-in screen is captured signed out (`signedOut`), error and
   permission screens are left out; give its path to the tester, who may correct a selector that matches nothing. Add the `probe`
-  entries an analyst asked for (`needsProbe`). After **every** publish that touched UI (the first; later a non-empty `uiTouched` or any
-  style-only apply): `visual-packet --visual-diff <the tester's visualDiffPath>` (same dump and module arguments as `build-packets`;
-  later passes add `--changed <changed-units output>`), one `t2r-ui-fidelity-analyst` call with `T2R-PHASE: merge`, `check-analyst`,
-  and the fixes of its return in the next § 5. Every screen of the packet carries a `look:<Screen>` error: the analyst views the
-  side-by-side image of each one. A css-only or StyleSheet apply since the last capture (`changed-units`): that capture covers every
-  screen, not only `uiTouched` (`visual-packet` keeps them all and prints `sweep`). A capture that is `blocked` (no Traditional URL or
-  host not allowed) is listed in § 9 with its reason.
+  entries an analyst asked for (`needsProbe`). **One UI-fidelity round per run**, after the first publish: `visual-packet
+  --visual-diff <the tester's visualDiffPath>` (same dump and module arguments as `build-packets`), one `t2r-ui-fidelity-analyst` call
+  with `T2R-PHASE: merge`, `check-analyst`, and the fixes of its return in the next § 5. Every screen of the packet carries a
+  `look:<Screen>` error: the analyst views the side-by-side image of each one. Its widget, layout and property fixes (lambdas) go in
+  with that batch: the merge gate holds the next merge on each one that is neither applied (with a `fixed:` or `left:` line) nor
+  `contested:`. Its CSS gets the run's one in-page trial (below). Later publishes get no new UI-fidelity round (`visual-packet`
+  refuses one): further rounds cost far more time than they gain, as pixel polish the first round already listed.
+  Until the round is done, `fixable_open` lists its open steps as `work:` keys (`work:css-trial`, `work:css-judgement`,
+  `work:css-apply`, `work:fidelity-fixes`), so the Stop hook and `end-run` hold the run; they are steps, never `needs-user:`. A capture
+  that is `blocked` (no Traditional URL or host not allowed) is listed in § 9 with its reason.
 - **You never investigate CSS or layout yourself.** No reading the theme, the served stylesheets or the computed style to find why a
   style differs, and no CSS written by you: the UI-fidelity analyst finds the cause (its `probes`, `themeCss`, the dumps) and proposes
   the CSS. When it asks for a probe (`needsProbe`), the next capture carries it.
 - **Try CSS in the page first.** When the analyst's return proposes CSS (`proposedEdit.css`): `t2r_tools collect-css --run-dir
   $R` writes `$R/trial/candidate-<n>.css`; one tester call with `T2R-PASS: css-trial`, that file and the screens of
   those findings runs the paired capture only, with `T2R_TRY_CSS=<file>` (nothing published, no behaviour checks; `check-runtime` never
-  takes it as a pass); `visual-packet` on its `visualDiffPath` (the packet carries `trial`), and the analyst keeps, changes or drops each
-  rule. At most two trial rounds per batch; then the CSS that worked goes in as **one** `gen-css --layout` apply (a style-only block),
-  with the batch's other fixes, one merge and one publish. A trial costs no merge, no publish and no Security audit: try there, not in
-  the module.
+  takes it as a pass); `visual-packet` on its `visualDiffPath` (the packet carries `trial`), and one analyst call judges it: it keeps
+  each rule that closed its errors, unchanged, and drops the rest. **One trial per run** (`collect-css` and `visual-packet` refuse a
+  second): `collect-css --return <the judgement>` writes `trial/kept.css`, and that CSS goes in as **one** `gen-css --layout` apply (a
+  style-only block), with the batch's other fixes, one merge and one publish. A trial costs no merge, no publish and no Security audit:
+  try there, not in the module. Every difference still there after the trial (a dropped rule, an `openErrors` entry of the judgement)
+  is one `left: <unit> — <what still differs> (after the CSS trial)` line; § 9 lists them under "Visual differences left after the CSS
+  trial", which is not "Needs manual attention": they do not make the run incomplete, and the report never asks the user to run a CSS
+  trial.
+  The apply guard holds a style block (`gen-css --layout`) until `visual-packet` packed a css-trial capture taken since the newest
+  candidate (`trial/tried.jsonl`).
 - **Producer modules** (a module of the plan converted before the one the user named, [`convert-producers-first.md`](convert-producers-first.md)):
   one runtime pass after its fixes, no visual parity loop (no paired capture, no UI-fidelity analyst): the named module's run reaches
   its screens and blocks. Its § 9 says so.

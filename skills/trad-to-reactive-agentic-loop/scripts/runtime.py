@@ -34,8 +34,15 @@ def is_copilot(evt=None):
     return any(os.environ.get(k) for k in COPILOT_ENV) or (isinstance(evt, dict) and evt.get("runtime") == "copilot")
 
 
+def is_claude():
+    """True when Claude Code runs this: it sets CLAUDECODE in its shell and CLAUDE_PROJECT_DIR for hooks. Copilot CLI is never taken
+    for it, and neither is a runtime that sets neither (any other agent)."""
+    return not is_copilot() and bool(os.environ.get("CLAUDECODE") or os.environ.get("CLAUDE_PROJECT_DIR"))
+
+
 def name(evt=None):
-    return "copilot" if is_copilot(evt) else "claude"
+    """copilot, claude, or other (an agent runtime this module does not recognise)."""
+    return "copilot" if is_copilot(evt) else "claude" if is_claude() else "other"
 
 
 def tool_name(n):
@@ -49,7 +56,8 @@ def tool_name(n):
 
 
 def project_dir_env():
-    """Copilot names the project folder COPILOT_PROJECT_DIR; the scripts read CLAUDE_PROJECT_DIR."""
+    """Copilot names the project folder COPILOT_PROJECT_DIR. run_paths.env_project reads it; the hook command lines that look for
+    the skill under <project>/.claude/skills read CLAUDE_PROJECT_DIR, so it is copied there too."""
     if not os.environ.get("CLAUDE_PROJECT_DIR") and os.environ.get("COPILOT_PROJECT_DIR"):
         os.environ["CLAUDE_PROJECT_DIR"] = os.environ["COPILOT_PROJECT_DIR"]
 

@@ -92,14 +92,23 @@ class KeepGoing(unittest.TestCase):
         (self.state / "stops.log").write_text(f"{time.time():.3f} progress\n")
         self.assertIsNone(self.stop())
 
-    def test_the_question_does_not_end_the_turn(self):
+    def test_the_question_ends_the_turn_until_it_is_answered(self):
+        # A message in the middle of a turn may reach the user only as narration (a real run sent its question four times as a
+        # "thought"), so the run's one question is the final message of a turn, and the Stop hook lets that turn end.
         q = "I need two things before testing.\nT2R-QUESTION: the Reactive and Traditional URLs"
-        first = self.stop(q)
-        self.assertEqual(first["decision"], "block")
-        self.assertIn("question is sent", first["reason"])
-        self.assertTrue(json.loads((self.state / "keep-going.json").read_text())["questionAt"])
+        self.assertIsNone(self.stop(q))
+        asked = json.loads((self.state / "keep-going.json").read_text())["questionAt"]
+        self.assertTrue(asked)
+        self.assertIsNone(self.stop(q))                                # asked again before any answer: still the same question
+        # the user answers: a prompt typed after the question, in one of the run's transcripts
+        tx = self.home / ".claude" / "projects" / "p" / "s.jsonl"
+        tx.parent.mkdir(parents=True)
+        when = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(asked + 5))
+        tx.write_text(json.dumps({"type": "user", "origin": {"kind": "human"}, "timestamp": when,
+                                  "message": {"role": "user", "content": "user: tester, password: in chat"}}) + "\n")
+        (self.run_ / "transcripts.jsonl").write_text(json.dumps({"transcript": str(tx)}) + "\n")
         second = self.stop(q)
-        self.assertEqual(second["decision"], "block")
+        self.assertEqual(second["decision"], "block")                 # answered: asking again is not a second question
         self.assertIn("already asked", second["reason"])
 
     def test_a_running_agent_needs_a_waiting_line(self):
@@ -134,7 +143,7 @@ class KeepGoing(unittest.TestCase):
         env = {**os.environ, "CLAUDE_PROJECT_DIR": str(self.proj), "HOME": str(self.home)}
         r = subprocess.run([sys.executable, str(KEEP)], input=json.dumps(payload), capture_output=True, text=True, env=env)
         self.assertEqual(r.returncode, 0)
-        self.assertIn("question is sent", r.stdout)   # a question does not end the turn: the work goes on
+        self.assertEqual(r.stdout.strip(), "")   # the run's one question ends the turn: nothing blocks it
 
     def transcript(self, outcomes):
         """A transcript of applyModelApiCode calls: each outcome is a guard name (refused by that PreToolUse guard) or None (ran)."""
@@ -226,8 +235,21 @@ class Halt(unittest.TestCase):
                   "continue without stopping", "wait for the tests", "Wait until the publish is done, then test", "go on and don't pause",
                   "why did it stop?", "stop asking me questions and keep going", "stop when the tests pass", "", "keep going",
                   "Fix the open findings, merge, publish and run the runtime test; if the login fails, stop and report",
-                  "I don’t want you to stop"]:
+                  "I don’t want you to stop", "no need to wait for my answer", "don't stop to ask me the question"]:
             self.assertFalse(self.kg.is_halt(p), p)
+
+    def test_asking_the_agent_to_wait_for_the_answer_is_a_stop(self):
+        # the user's words in a real run, typed while the agent worked: the Stop hook kept the turn going twice
+        for p in ["You're posting the question as a thought, but not stopping to ask the question and waiting for my answer",
+                  "stop and ask me the question", "wait for my answer", "actually ask the question"]:
+            self.assertTrue(self.kg.is_halt(p), p)
+
+    def test_a_message_typed_while_the_agent_works_is_the_newest_prompt(self):
+        import t2r_extra
+        att = {"type": "attachment", "timestamp": "2026-12-18T13:27:27.290Z", "attachment": {
+            "type": "queued_command", "prompt": "wait for my answer", "origin": {"kind": "human"}}}
+        self.assertEqual(t2r_extra._entry_text(att, False), ("human", "wait for my answer"))
+        self.assertIsNone(t2r_extra._entry_text({**att, "attachment": {**att["attachment"], "origin": {"kind": "peer"}}}, False))
 
 
 if __name__ == "__main__":

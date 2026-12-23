@@ -5,8 +5,22 @@ description: >-
   Reactive module against the security rules and returns findings JSON. Use only when that skill's
   manager dispatches it.
 tools: Read, Grep, Glob
-model: sonnet
+model: inherit
 hooks:
+  PostToolUse:
+    # every call this agent makes goes to <run>/decision-log.jsonl under its name and id (decision_log.py), as the manager's do
+    - matcher: ".*"
+      hooks:
+        - type: command
+          shell: bash
+          command: 'for d in "$CLAUDE_PROJECT_DIR/.claude/skills" "$HOME/.claude/skills" "${CLAUDE_PLUGIN_ROOT:-/nonexistent}/skills"; do s="$d/trad-to-reactive-agentic-loop/scripts/hook.sh"; if [ -f "$s" ]; then bash "$s" decision_log || exit 0; exit 0; fi; done; exit 0'
+  PostToolUseFailure:
+    # every call this agent makes goes to <run>/decision-log.jsonl under its name and id (decision_log.py), as the manager's do
+    - matcher: ".*"
+      hooks:
+        - type: command
+          shell: bash
+          command: 'for d in "$CLAUDE_PROJECT_DIR/.claude/skills" "$HOME/.claude/skills" "${CLAUDE_PLUGIN_ROOT:-/nonexistent}/skills"; do s="$d/trad-to-reactive-agentic-loop/scripts/hook.sh"; if [ -f "$s" ]; then bash "$s" decision_log || exit 0; exit 0; fi; done; exit 0'
   Stop:
     - hooks:
         - type: command
@@ -55,12 +69,14 @@ parallel calls on one module would race the pointer. Therefore:
   "dataModelSummary": "…entities/attributes/refs…",
   "clientVariables": [ … ], "sessionVariables": [ … ],
   "dataExposure": { …getDataExposure result (or disk pointer, § 3.5 move 5) — the Security analyst's
-                     primary attribute-over-fetch facet, fetched once in Phase 0, not per-analyst… },
+                     primary attribute-over-fetch facet, fetched once in Phase 0, not per-analyst; the path of
+                     <run>/dataexposure.json, which the hook writes from the newest read, or null when there is none yet:
+                     then work from the units' dumps and do not look for the file… },
   "units": [ { "name": "...", "kind": "screen|block|serverAction|clientAction",
               "reactiveDumpPath": "<file>", "traditionalDumpPath": "<file>" } ],
   "helperResults": [ { "unit": "<UnitName as in units.json>", "for": "<widget Name, or the Session.<path> leaf>",
                        "command": "style" | "icon" | "ident", "result": { …what t2r_tools printed… } } ]
-                       // from the manager (SKILL.md → the command list at its end): style and icon in the UI
+                       // from the manager (reference/tools.md, the command list): style and icon in the UI
                        // packets, ident in the Logic packet. Use these values; never compute them by hand.
   "errorGroups": [ { "id": "G1", "units": [ … ], "symbols": [ "<the name the errors cannot resolve>" ], "patterns": [ … ],
                      "recipe": false, "fix": [ "defect-categories.md #10" ],
@@ -91,10 +107,10 @@ counts toward the merge gate). There is no end-of-run audit phase: every audit r
 packet lists only that shard's units (`<run>/packet-security-<i>of<n>.json`), and the hook combines the `n` returns into the one
 file the gate reads. A shard analyst audits its units in full, may read a unit outside its shard when a finding
 depends on it, and lists only what it audited in `auditedUnits`.
-Analysts run in the background (the harness decides). The manager waits for the completion message. The agent file's own `Stop`
-hook, or the `SubagentStop` hook in `~/.claude/settings.json` (both installed by `scripts/install_capture_hooks.py`), saves the return
-under `<run>/returns/`. The hook shows who produced the text, not that the analyst read the module.
-Every pass is a fresh Agent call: an analyst or tester is never continued.
+Analysts run in the background (the harness decides). The manager waits for the completion message. The runtime's capture hooks save
+the return under `<run>/returns/` (Claude Code: the agent file's own `Stop` hook and the `SubagentStop` hook that
+`scripts/install_capture_hooks.py` installs; GitHub Copilot CLI: the hooks `scripts/install.py` writes). The hook shows who produced the text, not that the analyst read the module.
+Every pass is a fresh subagent call: an analyst or tester is never continued.
 
 ## ANALYST output (each analyst → manager)
 Return **one strict JSON object** — no prose, no code fences; the `//` comments below are explanatory only.
@@ -147,7 +163,7 @@ not only the ones that failed.
 checked it). A `modelApiLambda` is as long as the edit needs. Never repeat the packet, the rules or another finding.
 
 **The manager runs `t2r_tools check-analyst --packet <packet.json> --return <return.json>` on every analyst
-return** (SKILL.md → the command list at its end) before it uses the return. The check fails (exit 2) when `role` does not echo
+return** (reference/tools.md, the command list) before it uses the return. The check fails (exit 2) when `role` does not echo
 the packet, when the packet's `units` or `ruleFiles` is empty or `ruleFiles` lacks the rules README, when
 `auditedUnits` does not cover every unit in the packet, when `reviewedApplies` does not list every apply in the packet's
 `reviewApplies` (applies the merge gate could not scope to named units: the analyst reads each lambda file, audits every unit it changes and

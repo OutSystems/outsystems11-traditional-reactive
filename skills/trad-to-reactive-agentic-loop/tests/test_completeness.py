@@ -10,6 +10,8 @@ import json, unittest
 from pathlib import Path
 
 from test_run_rules import SKILL_DIR, Project, tool
+import sys as _sys, os as _os; _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))  # noqa: E401,E402
+import t2r_layout  # noqa: E402,F401  (tests/t2r_layout.py: scripts start from their compiled files)
 
 LIST = ("### Item_List\n"
         "SCREEN_ACTION Preparation\n  N0 CALL_CLIENT GetSessionData action=GetSessionData args= ->1\n"

@@ -11,6 +11,8 @@ import json, os, subprocess, sys, time, unittest
 from pathlib import Path
 
 from test_run_rules import GUARD, SKILL_DIR, Project, apply_evt, py, tool
+import sys as _sys, os as _os; _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))  # noqa: E401,E402
+import t2r_layout  # noqa: E402,F401  (tests/t2r_layout.py: scripts start from their compiled files)
 
 HERE = Path(__file__).resolve().parent
 CAPTURE = HERE.parent / "scripts" / "capture_return.py"

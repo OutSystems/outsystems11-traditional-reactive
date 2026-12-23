@@ -30,7 +30,7 @@ t2r-runs/<module folder>/run (run_paths.py):
     run_log.py, capture_return.py, file_guard.py, apply_guard.py, t2r_tools.py or drive.js in a folder called scripts)
   .claude/settings.json, .claude/settings.local.json, .claude/agents/t2r-*, and the installed skill's SKILL.md
   .copilot/session-state/, .copilot/hooks/, .copilot/agents/t2r-*, .copilot/t2r-models.json, .copilot/mcp-config.json  Copilot CLI
-  .claude/t2r-runtime.json                                                             the hosts the runtime tester may drive (the user's)
+  ~/.t2r/ (runtime.json) and .claude/t2r-runtime.json                                 the hosts the runtime tester may drive (the user's)
 
 Read (the manager's, not a subagent's): a whole read of a <run>/reads/ file over 4 000 characters is blocked. That file is a
 saved bulk result for split-bulk / enum-to-units; read part of it (offset / limit) or grep it, never all of it into the context.
@@ -63,14 +63,14 @@ in a variable or by string concatenation inside python -c / node -e, a glob expa
 run later, `eval`, $(...) substitution, a hook-owned file deleted by the user) still gets through. The gate therefore also
 refuses a Security return that lacks the capture hook's stamp, but a determined write of that stamp is not stopped by this file.
 """
-import json, posixpath, re, sys
+import posixpath, re, sys
 from pathlib import Path
 
 OWNED_FILES = ("merges.log", "publishes.log", "last-apply", "gate-passes.log", "decision-log.jsonl", "module.json", ".module.json.tmp", "final-audit.json", "ledger.json",
                "runtime-target.json", "transcripts.jsonl", "next-session.md", "audited-surface.json", "runtime-check.json", "runtime-scope.json", "leak-check.json", "hardening.json", "tester-data.json",
-               "milestones.jsonl")  # the app URL the user gave (t2r_tools app-url) and the transcripts it is checked against
+               "milestones.jsonl", "edit-sessions.json", "static-checks.json", "startup-question.json")  # the app URL the user gave (t2r_tools app-url) and the transcripts it is checked against
 OWNED_DIRS = ("applies", "returns", "reads", "producers", "checkpoint", "migration", "runtime")
-SCRIPT_NAMES = {"hook.sh", "merge_gate.py", "run_log.py", "capture_return.py", "decision_log.py", "decision_report.py", "file_guard.py", "t2r_tools.py", "run_scope.py", "run_paths.py", "run_docs.py", "drive.js", "apply_guard.py", "session_token.py", "token_fill.py", "keep_going.py"}
+SCRIPT_NAMES = {"hook.sh", "hook.py", "merge_gate.py", "run_log.py", "capture_return.py", "decision_log.py", "decision_report.py", "file_guard.py", "t2r_tools.py", "run_scope.py", "run_paths.py", "run_docs.py", "drive.js", "apply_guard.py", "session_token.py", "token_fill.py", "keep_going.py"}
 SKILL = "trad-to-reactive-agentic-loop"
 SAFE = r"ident|style|icon|cluster|slice|fastpath|cache-bust|check-runtime|check-analyst|final-audit|render-report|compare"
 HOOK_PATH = r"""(?:"[^"`$]*/""" + SKILL + r"""/scripts/hook\.sh"|'[^']*/""" + SKILL + r"""/scripts/hook\.sh'|[^\s"'`$()]*/""" + SKILL + r"""/scripts/hook\.sh|"?\$\{CLAUDE_SKILL_DIR\}/scripts/hook\.sh"?)"""
@@ -99,7 +99,7 @@ _MOD = r"t2r-runs/+[^/\s]+"
 SUBPROT = re.compile(_MOD + r"/+run/+(?:merges\.log|last-apply|gate-passes\.log|decision-log\.jsonl|ledger\.json|\.?module\.json|security-|applies|returns|"
                      r"checkpoint|runtime-target|transcripts\.jsonl|audited-surface|runtime-check|leak-check|hardening|tester-data|reads|migration|runtime(?![\w.-])|milestones\.jsonl)|"
                      + _MOD + r"/+(?!run(?![\w.-]))|" + _MOD + r"/+run(?![/\w.-])|t2r-runs(?:/+[^/\s]+)?(?![/\w.-])|"
-                     r"\.claude/settings|\.claude/agents/t2r-|\.claude/t2r-runtime|\.claude/projects|"
+                     r"\.claude/settings|\.claude/agents/t2r-|\.claude/t2r-runtime|\.claude/projects|\.t2r(?:/|$|(?=[\s'\"]))|"
                      r"\.copilot/(?:session-state|hooks|agents/t2r-|t2r-models|mcp-config)")
 
 
@@ -148,6 +148,8 @@ def protected_path(p):
         return "scripts"
     if len(parts) >= 2 and parts[-2] == ".claude" and parts[-1].split(":")[0] in ("settings.json", "settings.local.json", "t2r-runtime.json"):
         return "config"
+    if ".t2r" in parts[:-1] or (parts and parts[-1].split(":")[0] == ".t2r"):
+        return "config"   # the user's settings file, ~/.t2r/runtime.json (run_paths.runtime_config), and its folder
     if len(parts) >= 3 and parts[-3] == ".claude" and parts[-2] == "agents" and parts[-1].startswith("t2r-"):
         return "config"
     if any(parts[i] == ".claude" and parts[i + 1] == "projects" for i in range(len(parts) - 1)):
@@ -171,7 +173,7 @@ WHY = {
     "rundir": "t2r-runs/ and its module and run folders hold the gate's counters; only `run_control reset-run` (with the user's approval) creates, switches or archives them",
     "state": "t2r-runs/<module>/state/ holds the merge counter, written by the merge gate; t2r-runs/current.json, session-token and failed-login.json are written by reset-run and the hooks",
     "scripts": "the skill's scripts are not writable from this session",
-    "config": "hook settings, the t2r agent files, ~/.claude/t2r-runtime.json, session transcripts (~/.claude/projects, ~/.copilot/session-state), the Copilot hooks, agents, model tiers and MCP config, and the installed SKILL.md are not writable from this session",
+    "config": "hook settings, the t2r agent files, the user's settings file (~/.t2r/runtime.json), session transcripts (~/.claude/projects, ~/.copilot/session-state), the Copilot hooks, agents, model tiers and MCP config, and the installed SKILL.md are not writable from this session",
 }
 
 

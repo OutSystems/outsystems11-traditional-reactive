@@ -7,7 +7,7 @@ Fetches the module's own .css / .js resources (the list from <url>moduleservices
 plus every --resource) and reports each expected string that none of them holds. Expected strings come from --expect (a JSON list,
 {"expect": [...]}, or one string per line) or from the applies named by --applies: the literals they set as a StyleSheet or a
 JavaScript node's JavaScript. Whitespace is not significant. Hosts: localhost, the host the user gave in the request
-(<run>/runtime-target.json, written by `t2r_tools app-url --url`), or the hosts in ~/.claude/t2r-runtime.json; a redirect to another
+(<run>/runtime-target.json, written by `t2r_tools app-url --url`), or the hosts in ~/.t2r/runtime.json; a redirect to another
 origin is refused. With --wait it polls every --interval seconds until every string
 is served or the time is up (a publish that runs long: go on as soon as the new build is served).
 Exit 0 every string served; 1 some missing; 3 no resource could be fetched; 2 bad input or a host that is not allowed.
@@ -15,7 +15,7 @@ Exit 0 every string served; 1 some missing; 3 no resource could be fetched; 2 ba
 import sys as _sys, pathlib as _pl
 _sys.path.insert(0, str(_pl.Path(__file__).resolve().parent))
 import run_paths
-import http.client, json, os, re, time, urllib.error, urllib.parse, urllib.request
+import json, re, time, urllib.parse   # http.client and urllib.request load in _opener(): t2r_tools imports this module on every call
 from pathlib import Path
 
 import t2r_extra as X
@@ -28,11 +28,11 @@ MAX_BYTES = 8 * 1024 * 1024
 ASSET = re.compile(r"""(?:href|src)\s*=\s*["']([^"'#]+?\.(?:css|js)(?:\?[^"'#]*)?)["']""", re.I)
 ASSIGN = re.compile(r"\.\s*(?:StyleSheet|JavaScript)\s*\+?=(?!=)\s*")
 MIN_PROBE = 12
-FETCH_ERRORS = (OSError, ValueError, http.client.HTTPException)
+FETCH_ERRORS = (OSError, ValueError)   # and http.client.HTTPException once _opener() has run
 
 
 def allowed_hosts(run=None):
-    """localhost (any port), the hosts in ~/.claude/t2r-runtime.json, the project's domain (t2r-runs/project.json) and the app URLs of the
+    """localhost (any port), the hosts in ~/.t2r/runtime.json, the project's domain (t2r-runs/project.json) and the app URLs of the
     project's current run (<run>/runtime-target.json). Never from --run-dir: a folder the caller names could hold any URL. `run` is
     ignored (kept for callers)."""
     hosts = set(LOCALS)
@@ -58,18 +58,23 @@ def allowed_hosts(run=None):
     return hosts
 
 
-class _SameOrigin(urllib.request.HTTPRedirectHandler):
-    def __init__(self, origin):
-        self.origin = origin
+def _opener(origin):
+    """An opener that follows redirects within `origin` only. The HTTP modules load here, not when t2r_tools imports this module."""
+    global FETCH_ERRORS
+    import http.client, urllib.error, urllib.request
+    FETCH_ERRORS = (OSError, ValueError, http.client.HTTPException)
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        p = urllib.parse.urlsplit(newurl)
-        if f"{p.scheme}://{p.netloc}".lower() != self.origin:
-            raise urllib.error.HTTPError(newurl, code, f"redirect to another origin refused ({p.netloc})", headers, fp)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+    class SameOrigin(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            p = urllib.parse.urlsplit(newurl)
+            if f"{p.scheme}://{p.netloc}".lower() != origin:
+                raise urllib.error.HTTPError(newurl, code, f"redirect to another origin refused ({p.netloc})", headers, fp)
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+    return urllib.request.build_opener(SameOrigin())
 
 
 def fetch(opener, url, timeout):
+    import urllib.request
     req = urllib.request.Request(url, headers={"Cache-Control": "no-cache", "Pragma": "no-cache", "User-Agent": "t2r-served-check"})
     with opener.open(req, timeout=timeout) as r:
         return r.read(MAX_BYTES).decode("utf-8", "replace")
@@ -207,13 +212,13 @@ def cmd_served_check(a):
     host = p.hostname.lower()
     if host not in allowed_hosts(run):
         X.out({"error": f"refusing host {host}: it is not localhost, the URL the user gave in the request (t2r_tools app-url --url) "
-                        "or a host in ~/.claude/t2r-runtime.json"}, 2)
+                        "or a host in ~/.t2r/runtime.json"}, 2)
     base = a.url if a.url.endswith("/") else a.url + "/"
     want = expected(a, run)
     if not want:
         X.bad("no expected string: the --expect file is empty, or the applies set no StyleSheet / JavaScript literal "
               f"of {MIN_PROBE}+ characters (name the strings in an --expect file)")
-    opener = urllib.request.build_opener(_SameOrigin(f"{p.scheme}://{p.netloc}".lower()))
+    opener = _opener(f"{p.scheme}://{p.netloc}".lower())
     deadline, polls = time.monotonic() + max(0, a.wait or 0), 0
     while True:
         polls += 1

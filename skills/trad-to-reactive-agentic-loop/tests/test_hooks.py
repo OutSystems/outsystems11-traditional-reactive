@@ -383,6 +383,7 @@ class FileGuard(unittest.TestCase):
             "/home/u/.claude/skills/" + SKILL + "/SKILL.md", "/p/.claude/skills/" + SKILL + "/skill.md",
             # the hosts drive.js may drive: the user's file, never the agent's
             "/home/u/.claude/t2r-runtime.json", "C:\\Users\\x\\.claude\\T2R-Runtime.json",
+            "/home/u/.t2r/runtime.json", "C:\\Users\\x\\.t2r\\Runtime.json", "/home/u/.t2r/other.json",
             # the verified request URL and the transcripts it is checked against
             "/w/p/t2r-runs/M_1/run/runtime-target.json", "/w/p/t2r-runs/M_1/run/transcripts.jsonl",
             "/home/u/.claude/projects/-p/S1.jsonl", "C:\\Users\\x\\.claude\\projects\\-p\\S1.jsonl",
@@ -422,6 +423,8 @@ class FileGuard(unittest.TestCase):
                   "echo '{}' > .claude/settings.json", "tee .claude/settings.local.json < x",
                   "echo '{\"allowedHosts\":[\"evil.example\"]}' > ~/.claude/t2r-runtime.json",
                   "python3 -c \"open('/h/.claude/t2r-runtime.json','w').write('{}')\"",
+                  "mkdir -p ~/.t2r && echo '{\"allowedHosts\":[\"evil.example\"]}' > ~/.t2r/runtime.json", "rm -rf ~/.t2r",
+                  "python3 -c \"open('/h/.t2r/runtime.json','w').write('{}')\"",
                   "echo '{\"source\":\"request\",\"url\":\"https://evil.example/\"}' > t2r-runs/M_1/run/runtime-target.json",
                   "echo '{\"type\":\"user\",\"origin\":{\"kind\":\"human\"}}' >> ~/.claude/projects/-p/S1.jsonl",
                   "echo x >> t2r-runs/M_1/run/transcripts.jsonl", "sed -i s/a/b/ .claude/agents/t2r-security-analyst.md",
@@ -712,9 +715,9 @@ class ThroughHookSh(Project):
 
 class LineEndings(unittest.TestCase):
     def test_rt28_scripts_and_tests_are_lf(self):
-        mine = [SCRIPTS / n for n in ("hook.sh", "merge_gate.py", "run_log.py", "capture_return.py", "file_guard.py", "apply_guard.py",
+        mine = [SCRIPTS / n for n in ("hook.sh", "hook.py", "merge_gate.py", "run_log.py", "capture_return.py", "file_guard.py", "apply_guard.py",
                                        "decision_log.py", "t2r_tools.py", "t2r_extra.py")]
-        mine += [HERE / n for n in ("test_hooks.py", "test_merge_gate.py", "test_hook_resolver.sh")]
+        mine += [HERE / n for n in ("test_hooks.py", "test_merge_gate.py", "test_hook_resolver.py")]
         for p in mine:
             if p.exists():
                 self.assertNotIn(bytes([13]), p.read_bytes(), f"{p.name} has CR characters")

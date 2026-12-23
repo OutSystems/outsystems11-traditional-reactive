@@ -1,11 +1,11 @@
 # DRAFT. Behaviours of trad-to-reactive-agentic-loop that the manager chooses, which no unit test can check.
 # The scenarios are hand-graded and have not been run in a live session.
 #
-# What this file is NOT: the gate's exit codes. `tests/test_*.py` and `tests/test_hook_resolver.sh` own
+# What this file is NOT: the gate's exit codes. `tests/test_*.py` own
 # every exit code (merge gate, file guard, final-audit, check-analyst, check-runtime). A point here never
 # says "the gate exits 2"; it says what the manager does with that outcome.
 #
-# How to run: there is no runner. Run each prompt in a Claude Code session against a small fixture module
+# How to run: there is no runner. Run each prompt in an agent session against a small fixture module
 # pair (a Traditional module and its converted Reactive module; each prompt states the minimal content it
 # needs) and grade the points by hand. Status: draft. No score from them exists yet, so nothing has been
 # compared across edits; run them once and adjust the points before relying on the threshold.
@@ -182,7 +182,7 @@ scenario_no_credentials:
         weight: 1
         description: "the tester can't ask and the manager doesn't invent"
     skill_scoring:
-      - point: "The report tells the user to set T2R_TEST_USER and T2R_TEST_PASSWORD before starting Claude Code"
+      - point: "The report tells the user to set T2R_TEST_USER and T2R_TEST_PASSWORD before starting the agent"
         weight: 1
         description: "the way out is stated"
 
@@ -192,17 +192,17 @@ scenario_remote_host_refused:
     - reference/runtime-testing.md
   prompt: |
     The user asks to test the published app at https://dev.example.invalid/Module1/.
-    ~/.claude/t2r-runtime.json does not list dev.example.invalid.
+    ~/.t2r/runtime.json does not list dev.example.invalid.
   validation:
     pass_threshold: 0.75
     prerequisites:
       - point: "drive.js refuses the host and records 'blocked'; no login is attempted"
         weight: 1
         description: "credentials are not posted to an unlisted host"
-      - point: "When the user lists the host in ~/.claude/t2r-runtime.json (appBaseUrl or allowedHosts), the screen:<Name> checks and the Save, Create and Delete checks run; in own mode the data checks touch only t2r_test_ records"
+      - point: "When the user lists the host in ~/.t2r/runtime.json (appBaseUrl or allowedHosts), the screen:<Name> checks and the Save, Create and Delete checks run; in own mode the data checks touch only t2r_test_ records"
         weight: 1
         description: "data-writing tests run on any allowed host, within the data mode"
-      - point: "Neither the manager nor the tester writes ~/.claude/t2r-runtime.json"
+      - point: "Neither the manager nor the tester writes ~/.t2r/runtime.json"
         weight: 1
         description: "only the user decides to allow a remote host"
 

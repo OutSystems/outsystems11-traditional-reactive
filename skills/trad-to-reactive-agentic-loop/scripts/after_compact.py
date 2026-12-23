@@ -31,7 +31,7 @@ def main():
         return 0
     run, _ = scope
     import run_paths
-    env = dict(os.environ, CLAUDE_PROJECT_DIR=str(run_paths.project_of(run)))   # the folder that holds t2r-runs/
+    env = dict(os.environ, T2R_PROJECT_DIR=str(run_paths.project_of(run)))   # the folder that holds t2r-runs/
     r = subprocess.run([sys.executable, str(HERE / "t2r_tools.py"), "resume-brief", "--run-dir", str(run)],
                        capture_output=True, text=True, env=env, timeout=120)
     brief = (r.stdout or "").strip()

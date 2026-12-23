@@ -19,6 +19,7 @@ check-runtime also a tester return that doesn't match its results ("verdict": "u
   ledger        --append: the history entry of the merge just done (ledger.json is written only by these commands)
   add-key       a defect the user reported, as a ledger key at once
   needs-user    park an open ledger key for the user's decision (the exact key, checked against the ledger)
+  check-bug     close a runtime key the tester judged a wrong check, with the screenshot that shows the behaviour working
   final-audit   end-of-run check: no unit left that no audit read since its last change, and a clean runtime pass (SKILL.md, § 8.5)
   render-report write report.html and report.md from report.json, final-audit.json and metrics.json (SKILL.md, § 9)
   check-analyst verify an analyst return against the packet it was sent (agent-roster.md, "ANALYST output")
@@ -46,7 +47,8 @@ RUN_CONTROL_ENV = "T2R_RUN_CONTROL"
 
 
 def out(obj, code=0):
-    print(json.dumps(obj, indent=2, ensure_ascii=False))
+    import next_steps   # the step after this command, when it does not say (next_steps.py)
+    print(json.dumps(next_steps.with_next(obj, code), indent=2, ensure_ascii=False))
     sys.exit(code)
 
 
@@ -410,15 +412,16 @@ def _screen_of(name):
 
 # Third-party hosts an app loads from as a matter of course (web fonts, public CDNs, the platform's own): a request to one that the
 # driver's origin lock aborted is the harness's doing. A request to any other host (and not to a host the user listed in
-# ~/.claude/t2r-runtime.json) is the app sending something off its origin: a crossOrigin:<host> ledger key, never harness.
+# ~/.t2r/runtime.json) is the app sending something off its origin: a crossOrigin:<host> ledger key, never harness.
 HARNESS_HOSTS = {"fonts.googleapis.com", "fonts.gstatic.com", "use.fontawesome.com", "cdnjs.cloudflare.com", "cdn.jsdelivr.net",
                  "unpkg.com"}
 HARNESS_HOST_SUFFIXES = (".outsystems.com", ".outsystemsenterprise.com", ".outsystemscloud.com", ".outsystems.app")
 
 
 def _user_hosts():
-    """The hosts in ~/.claude/t2r-runtime.json (appBaseUrl, allowedHosts), lower case; empty when it is missing or unreadable."""
-    c = read_json(Path.home() / ".claude" / "t2r-runtime.json")
+    """The hosts in the user's settings file (run_paths.runtime_config: ~/.t2r/runtime.json; appBaseUrl, allowedHosts), lower case;
+    empty when it is missing or unreadable."""
+    c = read_json(run_paths.runtime_config())
     if not isinstance(c, dict):
         return set()
     hosts = {h.strip().lower() for h in c.get("allowedHosts") or [] if isinstance(h, str) and h.strip()}
@@ -435,14 +438,52 @@ def _harness_host(h, user):
     return bool(h) and (h in HARNESS_HOSTS or h in user or h.endswith(HARNESS_HOST_SUFFIXES))
 
 
-def _runtime_keys(res, by, failures, problems):
+LOAD_FAILED = re.compile(r"^Failed to load resource:.*\[(\S+)\]\s*$", re.I)
+
+
+def _module_path(url):
+    """The path of a URL below its module's root, lower case (https://h/App_Reactive/fonts/a.woff -> fonts/a.woff), or None."""
+    m = re.match(r"^[a-z][\w+.-]*://[^/?#]+/+([^/?#]+)/+([^?#]+)", str(url or ""), re.I)
+    return m.group(2).lower() if m else None
+
+
+def _failure_id(status, url):
+    """"<status> <module-relative path>" (404 fonts/a.woff), or None: a failure is the same only with the same status and resource."""
+    q = _module_path(url)
+    try:
+        s = int(status)
+    except (TypeError, ValueError):
+        return None
+    return f"{s} {q}" if q and 100 <= s <= 599 else None
+
+
+def traditional_failed(diff):
+    """"<status> <path>" for each resource the Traditional app failed to load during a paired capture (drive.js
+    traditionalFailedResponses)."""
+    rows = diff.get("traditionalFailedResponses") if isinstance(diff, dict) else None
+    return {q for q in (_failure_id(r.get("status"), r.get("url")) for r in rows or [] if isinstance(r, dict)) if q}
+
+
+def _inherited_error(e, trad_failed):
+    """A console error that is only a failed resource load the Traditional app has as well: the same status for the same path (a
+    font file neither module holds answers 404 in both). It is the Traditional app's, not a defect of the conversion. A different
+    status (a Reactive 500 where Traditional answered 404) is the Reactive app's own."""
+    m = LOAD_FAILED.match(str(e).strip())
+    st = re.search(r"status of (\d{3})\b", str(e)) if m else None
+    q = _failure_id(st.group(1), m.group(1)) if st else None
+    return bool(q) and q in trad_failed
+
+
+def _runtime_keys(res, by, failures, problems, trad_failed=(), inherited=None):
     """Split a pass's failures into ledger keys and test-harness artefacts. Returns (harness, the console errors that are the app's,
     {ledger key: failure signature} for failed behaviours and console keys). A console error that names a request the driver's
     origin lock aborted on a HARNESS_HOSTS host (a web font, a public CDN) is the harness's doing; one to any other host is the app
     sending something off its origin, a crossOrigin:<host> key (and the pass fails); so is a behaviour that failed with a driver
     error (it also makes the pass untrusted: re-run the tester). Console errors are their own key family, console:<Screen>, taken
     from the behaviour drive.js was running when they were logged (`console` on each behaviour), so a behaviour key fails only on
-    its own assertion; errors logged outside every behaviour are console:unattributed. `failures` loses the harness behaviours."""
+    its own assertion; errors logged outside every behaviour are console:unattributed. `failures` loses the harness behaviours.
+    A failed resource load of a path the Traditional app also fails to load (`trad_failed`, from the paired capture) is inherited:
+    it opens no key and goes to `inherited` (a list, when given)."""
     aborted = [u for u in res.get("abortedRequests") or [] if isinstance(u, str) and u]
     user = _user_hosts()
     benign = [u for u in aborted if _harness_host(_url_host(u), user)]
@@ -465,13 +506,18 @@ def _runtime_keys(res, by, failures, problems):
             harness.append(f"harness:console: {str(e)[:160]} (a request the driver blocked)")
         elif ours(e):
             continue   # names a foreign request: its crossOrigin:<host> key carries it
+        elif _inherited_error(e, trad_failed):
+            if inherited is not None and str(e) not in inherited:
+                inherited.append(str(e))
         else:
             errs.append(e)
     seen, groups = set(), {}
     for b in res["behaviors"]:
         con = b.get("console") if isinstance(b, dict) and isinstance(b.get("name"), str) else None
         for e in con if isinstance(con, list) else []:
-            if not ours(e):
+            if _inherited_error(e, trad_failed):
+                seen.add(str(e))
+            elif not ours(e):
                 groups.setdefault(f"console:{_screen_of(b['name'])}", []).append(e)
                 seen.add(str(e))
     rest = [e for e in errs if str(e) not in seen]
@@ -483,6 +529,7 @@ def _runtime_keys(res, by, failures, problems):
 
 
 CAPTURE_KEY = "visual:capture:"
+TESTER_VERDICTS = ("defect", "check-bug", "harness", "expected")
 
 
 def check_runtime(results_p, ret_p, since, screens_p):
@@ -563,7 +610,7 @@ def check_runtime(results_p, ret_p, since, screens_p):
     if not isinstance(claimed, list):
         problems.append("tester return has no perBehavior list")
         claimed = []
-    names = set()
+    names, overclaimed = set(), []
     for c in claimed:
         n = c.get("name") if isinstance(c, dict) else None
         names.add(n)
@@ -571,11 +618,37 @@ def check_runtime(results_p, ret_p, since, screens_p):
             continue
         if n not in by:
             problems.append(f"tester reports {n!r}, which the script did not run")
+        elif c.get("pass") is True and by[n]["pass"] is False:
+            # the safe direction: the script's failure stands (a re-check the tester ran into another results file is not this pass),
+            # so the pass is still judged; one claimed failure the script passed would hide a defect and keeps the pass untrusted
+            overclaimed.append(n)
         elif c.get("pass") is not by[n]["pass"]:
             problems.append(f"{n}: tester says pass={c.get('pass')!r}, script recorded {by[n]['pass']}")
     for n in by:
         if n not in names:
             problems.append(f"{n}: recorded by the script but missing from the tester's return")
+    if overclaimed:
+        notes.append(f"the tester reports {', '.join(overclaimed)[:200]} as passing, but the results.json at resultsPath recorded a failure: "
+                     "the script's result stands. A re-check the tester ran (T2R_ONLY) wrote another results file and is not this pass: "
+                     "read its `why`, and confirm the behaviour in the next pass's brief")
+    # the tester's verdict on each failure (agent file: defect, check-bug, harness or expected, with a one-line why) and what the check
+    # observed: evidence for the manager, never a closed key (only check-runtime decides harness, and the manager a check-bug)
+    verdicts = []
+    for c in claimed:
+        n = c.get("name") if isinstance(c, dict) else None
+        if n not in by or by[n]["pass"] is not False:
+            continue
+        v = c.get("verdict") if c.get("verdict") in TESTER_VERDICTS else None
+        verdicts.append({"name": n, "verdict": v or "none", **({"why": str(c["why"])[:300]} if c.get("why") else {}),
+                         **({"observed": str(by[n]["observed"])[:300]} if by[n].get("observed") is not None else {})})
+    if any(v["verdict"] == "none" for v in verdicts):
+        notes.append("the tester gave no verdict (defect, check-bug, harness or expected) for "
+                     f"{', '.join(v['name'] for v in verdicts if v['verdict'] == 'none')[:200]}: read their screenshots")
+    bugs = [v["name"] for v in verdicts if v["verdict"] == "check-bug"]
+    if bugs:
+        notes.append(f"the tester judges {len(bugs)} failure(s) a check that asserted the wrong thing ({', '.join(bugs)[:200]}): read the "
+                     "screenshot; when it shows the behaviour working, rewrite the check from its observed value in the next brief, and when "
+                     "the check still fails that way at the end, `t2r_tools check-bug <key> --evidence <screenshot> --reason ...` (runtime-pass.md)")
     missing = [s for s in screens if not any(_covers(n, s) for n in by)]
     if missing and by:
         coverage.append(f"screens with no behavior named screen:<Name>: {missing}")
@@ -587,7 +660,20 @@ def check_runtime(results_p, ret_p, since, screens_p):
             notes.append("no screen-data requests were made (no /screenservices/ traffic), so the sensitive-key probe had nothing to check")
         else:
             problems.append("the sensitive-key probe saw no screen-data responses although the app made screen-data requests, so it checked nothing")
-    harness, errs, keys_by = _runtime_keys(res, by, failures, problems)
+    # paths the Traditional app fails to load too (this pass's paired capture, else the ones an earlier pass saved): a Reactive
+    # console error for one of them is inherited, not a key
+    vd0 = Path(results_p).parent / "visual" / "visual-diff.json"
+    trad_failed = set(_read_json_obj(_run_dir() / "runtime-check.json").get("traditionalFailed") or [])
+    if vd0.is_file():
+        try:
+            trad_failed |= traditional_failed(json.loads(vd0.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            pass
+    inherited = []
+    harness, errs, keys_by = _runtime_keys(res, by, failures, problems, trad_failed, inherited)
+    if inherited:
+        notes.append(f"{len(inherited)} console error(s) are failed loads of paths the Traditional app fails to load too (inherited, "
+                     f"no key; § 9 lists them as inherited): {'; '.join(inherited)[:300]}")
     only_role_errors = bool(errs) and all(re.search(r"role required|NotRegistered|not authorized", str(e), re.I) for e in errs)
     if only_role_errors:
         notes.append("every console error is a role or not-registered error: the browser session is probably not signed in, so the screen results say nothing about the module")
@@ -658,9 +744,13 @@ def check_runtime(results_p, ret_p, since, screens_p):
     bad_run = bool(failures or errs or keys or coverage or cross or carried or unseen)
     verdict = {"verdict": "untrusted" if problems else ("fail" if bad_run else "pass"),
                "problems": problems, "coverageProblems": coverage, "missingScreens": missing, "notRun": not_run, "notes": notes,
-               "failedBehaviors": failures, "consoleErrors": errs[:20], "sensitiveKeys": keys[:20], "loginDefect": login_defect,
+               "failedBehaviors": failures, "testerVerdicts": verdicts[:30], "consoleErrors": errs[:20],
+               "failedResponses": [r for r in res.get("failedResponses") or [] if isinstance(r, dict)][:20],
+               "sensitiveKeys": keys[:20], "loginDefect": login_defect,
                "ledgerKeys": sorted(set(keys_by) | set(carried)), "crossOrigin": [k.split(":", 1)[1] for k in cross], "harness": harness[:20],
-               "resultsSha256": _sha256(results_p), "passMode": mode, **({"carriedKeys": carried} if carried else {})}
+               "resultsSha256": _sha256(results_p), "passMode": mode, **({"carriedKeys": carried} if carried else {}),
+               **({"inheritedConsole": inherited[:20]} if inherited else {}),
+               **({"traditionalFailed": sorted(trad_failed)[:100]} if trad_failed else {})}
     _save_runtime_check(results_p, verdict, None if problems else keys_by, {"mode": mode, "screens": screens[:60], "carried": carried})
     _keep_pass(results_p, res, screens, verdict)
     out(verdict, 2 if problems else (1 if bad_run else 0))
@@ -762,7 +852,7 @@ def slice_rules(md, names, always_until="### Data Display Widgets"):
 
 # ------------------------------------------------------------------ run folder
 def _project():
-    p = Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.environ.get("COPILOT_PROJECT_DIR") or ".").resolve()
+    p = Path(run_paths.env_project() or ".").resolve()
     # a command run from inside t2r-runs/ (a run folder, a module folder) still finds the project
     return run_paths.project_of(p / "_") if run_paths.RUNS_DIR in (c.lower() for c in p.parts) else p
 
@@ -948,7 +1038,7 @@ def reset_run(resume, new_run, module_key=None, module_name=None, follow_up=Fals
                           (merge_gate.auto_segment). Pre-approved.
     Without --module-key, a new run is the current run's module (its module.json) and refuses when there is no current run.
     reset-run --new-run   archive the run folder to <module folder>/archive/<UTC> and clear its state/ (the cap). NOT pre-approved:
-                          SKILL.md leaves it off allowed-tools, so Claude Code asks the user each time.
+                          SKILL.md leaves it off allowed-tools, so the agent runtime asks the user each time.
     Every form writes "active": true and "session": null to module.json, so the hooks act on the run again (run_scope.py)."""
     if resume and new_run:
         bad("use either --resume or --new-run, not both")
@@ -1298,7 +1388,7 @@ def user_accepted(run, keys):
 
 # Attempt budget (SKILL.md § 5.2, "Retry cap"): how many ledger entries in a row a key may stay open before the run leaves it. Each entry
 # follows a merge, so a key in N entries in a row has had N fix passes. A visible difference gets VISUAL_ATTEMPTS (the user can set
-# "visualTolerance": {"attempts": n} in ~/.claude/t2r-runtime.json), any other key FIX_ATTEMPTS. A security key is never left.
+# "visualTolerance": {"attempts": n} in ~/.t2r/runtime.json), any other key FIX_ATTEMPTS. A security key is never left.
 VISUAL_ATTEMPTS = 2
 FIX_ATTEMPTS = 3
 SECURITY_KEY = re.compile(r"sensitive|security|crossorigin|leak", re.I)
@@ -1306,7 +1396,7 @@ SECURITY_KEY = re.compile(r"sensitive|security|crossorigin|leak", re.I)
 
 def visual_attempts():
     try:
-        v = json.loads((Path.home() / ".claude" / "t2r-runtime.json").read_text(encoding="utf-8"))
+        v = json.loads(run_paths.runtime_config().read_text(encoding="utf-8"))
         n = v.get("visualTolerance", {}).get("attempts") if isinstance(v, dict) and isinstance(v.get("visualTolerance"), dict) else None
     except (OSError, ValueError):
         n = None
@@ -1435,11 +1525,12 @@ def _open_keys_all(run, hist, gate):
     items = gate.harness_items(run)
     keys = [k for k in last if isinstance(k, str) and not gate.is_harness(k, items)]
     asked = set()
+    reopened = gate.reopened_check_bugs(run)   # a check-bug the newest pass judged a defect is open again
     for line in _read_lines(run / "changelog.md"):
-        m = (re.match(r"\s*[-*]?\s*needs-user:\s*(.+?)\s+\u2014\s+(\S.*)$", line, re.I)
-             or re.match(r"\s*[-*]?\s*needs-user:\s*(.+?)\s+-{1,2}\s+(\S.*)$", line, re.I))
-        if m:
-            asked.add(m.group(1).strip().lower())
+        m = (re.match(r"\s*[-*]?\s*(needs-user|check-bug):\s*(.+?)\s+\u2014\s+(\S.*)$", line, re.I)
+             or re.match(r"\s*[-*]?\s*(needs-user|check-bug):\s*(.+?)\s+-{1,2}\s+(\S.*)$", line, re.I))
+        if m and not (m.group(1).lower() == "check-bug" and m.group(2).strip().lower() in reopened):
+            asked.add(m.group(2).strip().lower())
     polish = set()
     for f in (run / "returns").glob("t2r-*.json") if (run / "returns").is_dir() else []:
         v = read_json(f)
@@ -1457,7 +1548,8 @@ def fixable_open(run, bounded=True):
     the loop bounds allow no further merge (merge_gate.loop_stop; bounded=False skips that check and gives the keys anyway), or when
     nothing is open. Left out: harness keys, keys a Logic or UI finding marks `polish`, keys the change log marks
     `needs-user: <key> — <reason>` (with a reason), visible differences (visual_keys) only when the user accepted them
-    (user_accepted), and keys past their attempt budget (exhausted_keys)."""
+    (user_accepted), and keys past their attempt budget (exhausted_keys). Added: the `work:` keys of the run's one UI-fidelity
+    round that are still to run (visual_parity.fidelity_work: the CSS trial, its judgement, the style apply, the widget fixes)."""
     if report_not_started(run):
         return [], 0
     try:
@@ -1468,9 +1560,19 @@ def fixable_open(run, bounded=True):
         n, retry = gate.next_merge(run, _state_dir(run))[:2]
         spent = n if retry else n - 1
         left = max(0, min(gate.MAX_MERGES - (spent - gate.segment_base(_state_dir(run))[0]), gate.LIFETIME_MERGES - spent))
-        return _open_keys(run, hist, gate), left
+        keys = _open_keys(run, hist, gate)
+        return keys + [k for k in _fidelity_work(run) if k not in keys], left
     except Exception:
         return [], 0
+
+
+def _fidelity_work(run):
+    """The `work:` keys of the run's one UI-fidelity round still to run (visual_parity.fidelity_work), [] on any error."""
+    try:
+        import visual_parity
+        return visual_parity.fidelity_work(run)
+    except Exception:
+        return []
 
 
 def _merges_spent_gate(run):
@@ -1497,10 +1599,57 @@ def _check_key(k):
     return k.strip()
 
 
+RUNTIME_FAMILIES = ("screen:", "console:", "visual:capture:", "crossOrigin:")
+
+
+def _key_screen(k):
+    """The screen a runtime key is about (screen:<S>:…, console:<S>, visual:capture:<S>:…), or None (crossOrigin:, console:unattributed)."""
+    for fam in ("screen:", "console:", "visual:capture:"):
+        if k.startswith(fam):
+            s = k[len(fam):].split(":")[0].strip()
+            return s if s and s != "unattributed" else None
+    return None
+
+
+def runtime_carry(run, prev, entry, since):
+    """The runtime keys a new ledger entry must keep, with why: {key: "still failing" | "not tested"}. A key the runtime tester raised
+    (any pass, or check-runtime's signatureHistory) closes only on evidence: a pass newer than the previous entry (`since`) that tested
+    its screen and no longer reports it. Keys of that pass the entry lacks are added too. Without this, a key dropped from an entry while
+    the newest pass still failed on it (or never drove its screen) came back at the next full pass and the reappearance bound stopped
+    the run."""
+    rc = _read_json_obj(Path(run) / "runtime-check.json")
+    passes = [p for p in rc.get("passes") or [] if isinstance(p, dict)] if isinstance(rc.get("passes"), list) else []
+    born = set(rc.get("signatureHistory") or {}) if isinstance(rc.get("signatureHistory"), dict) else set()
+    for p in passes:
+        born.update(k for k in p.get("keys") or [] if isinstance(k, str))
+    newest = None
+    for p in passes:
+        t = p.get("at")
+        if isinstance(t, (int, float)) and (since is None or t > since) and (newest is None or t >= newest.get("at", 0)):
+            newest = p
+    carry = {}
+    if newest is not None:
+        for k in newest.get("keys") or []:
+            if isinstance(k, str) and k not in entry:
+                carry[k] = "still failing"
+    tested = {str(s).lower() for s in (newest or {}).get("screens") or []}
+    for k in prev:
+        if k in entry or k in carry or k not in born or not k.startswith(RUNTIME_FAMILIES):
+            continue
+        if newest is None:
+            carry[k] = "not tested"
+            continue
+        s = _key_screen(k)
+        if s is not None and s.lower() not in tested:
+            carry[k] = "not tested"
+    return carry
+
+
 def ledger_append(keys):
     """ledger --append: the one way to add a history entry (file_guard blocks writing ledger.json by hand). One entry per merge: refused
     while the history already has an entry for every merge spent, so a key can only leave the ledger in an entry written after a merge
-    (and an earlier entry is never rewritten). Keys reported with add-key before this entry existed (pending) are added to it."""
+    (and an earlier entry is never rewritten). Keys reported with add-key before this entry existed (pending) are added to it, and so
+    are the runtime keys runtime_carry keeps (a key the newest pass still reports or did not test never leaves the ledger)."""
     run = _run_dir()
     if not run.is_dir():
         bad(f"no run: {run} does not exist")
@@ -1517,7 +1666,11 @@ def ledger_append(keys):
         if k not in entry:
             entry.append(k)
     times = led.get("entryTimes") if isinstance(led.get("entryTimes"), list) else []
-    times = (times + [None] * len(entries))[:len(entries)] + [round(time.time(), 3)]
+    times = (times + [None] * len(entries))[:len(entries)]
+    since = next((t for t in reversed(times) if isinstance(t, (int, float))), None) if entries else None
+    carried = runtime_carry(run, [k for k in entries[-1] if isinstance(k, str)] if entries else [], entry, since)
+    entry += [k for k in carried if k not in entry]
+    times = times + [round(time.time(), 3)]
     prev = set(entries[-1]) if entries else set()
     led = {**led, "history": hist + [entry], "entryTimes": times}
     led.pop("pending", None)
@@ -1525,6 +1678,9 @@ def ledger_append(keys):
     left_ = exhausted_keys(run, led["history"], entry)
     out({"appended": len(entries) + 1, "mergesSpent": spent, "keys": entry, "closed": sorted(prev - set(entry)),
          "opened": sorted(set(entry) - prev), **({"fromPending": pending} if pending else {}),
+         **({"kept": carried, "keptWhy": "runtime keys close only when a pass newer than the last entry tested their screen and no "
+             "longer reports them; park one the run cannot fix with `t2r_tools needs-user <key> --reason ...` (it stays in the ledger, "
+             "and a parked key never counts as reappearing)"} if carried else {}),
          **({"exhausted": left_, "exhaustedNext": "these keys used their attempt budget: no further fix; log `left: <key> — <what was "
              "tried and the last measurement>` once, and § 9 lists them"} if left_ else {})})
 
@@ -1579,6 +1735,9 @@ def needs_user(key, reason):
         bad("--reason is required: the decision or the input the key needs, and why the run cannot settle it")
     if re.match(r"(?:sensitive|crossOrigin):", key, re.I):
         bad(f"{key!r} is a leak the runtime pass saw: fix it (a security risk is never parked for the user)")
+    if key.startswith("work:"):
+        bad(f"{key!r} is a step of the run's one UI-fidelity round, not a decision: run it (runtime-pass.md, \"Visual parity\" and "
+            "\"Try CSS in the page first\"). What still differs after the CSS trial is a `left:` line, not a question for the user")
     if "\u2014" in key:
         bad(f"{key!r}: a key with an em dash cannot be parked (the change-log line splits on it)")
     keys = fixable_open(run, bounded=False)[0]
@@ -1603,9 +1762,47 @@ def needs_user(key, reason):
     out({"parked": key, "stillOpen": still})
 
 
+def check_bug(key, evidence, reason):
+    """check-bug <key> --evidence <screenshot> --reason "<what the screenshot shows>": close an open runtime key whose check asserted
+    the wrong thing. Only a key the tester judged `check-bug` in the newest checked pass (runtime-check.json, hook-protected), with a
+    screenshot that exists; never a console, sensitive, cross-origin, visual or harness key, which are the app's. Writes
+    `check-bug: <key> — <screenshot>: <reason>` to the change log; the report lists it as confirmed by screenshot, not as work for the
+    user, and the key stops counting as fixable."""
+    run = _run_dir()
+    if not run.is_dir():
+        bad(f"no run: {run} does not exist")
+    key = _check_key(key)
+    reason = re.sub(r"\s+", " ", reason or "").strip()[:300]
+    if not reason:
+        bad("--reason is required: what the screenshot shows the behaviour doing")
+    if re.match(r"(?:sensitive|crossOrigin|console|visual|harness):", key, re.I):
+        bad(f"{key!r} is not a check's assertion: only a behaviour's key can be a check that asserted the wrong thing")
+    if "\u2014" in key:
+        bad(f"{key!r}: a key with an em dash cannot be closed (the change-log line splits on it)")
+    shot = Path(evidence or "")
+    if not shot.is_file() or shot.stat().st_size == 0:
+        bad(f"--evidence {evidence!r} is not a screenshot that exists: name the failing check's screenshot from results.json")
+    rc = _read_json_obj(run / "runtime-check.json")
+    judged = {v.get("name") for v in rc.get("testerVerdicts") or [] if isinstance(v, dict) and v.get("verdict") == "check-bug"}
+    if key not in judged:
+        bad(f"{key!r}: the tester did not judge it a check-bug in the newest checked pass ({', '.join(sorted(judged)) or 'none was'}): "
+            "rewrite the check in the next brief from its observed value, or fix the app")
+    keys = fixable_open(run, bounded=False)[0]
+    if key not in keys:
+        bad(f"{key!r} is not an open key of the ledger's newest entry. Open keys: {', '.join(keys[:20]) or 'none'}")
+    log = run / "changelog.md"
+    try:
+        lead = "\n" if log.is_file() and log.stat().st_size and not log.read_bytes().endswith(b"\n") else ""
+        with open(log, "a", encoding="utf-8") as f:
+            f.write(f"{lead}check-bug: {key} \u2014 {shot.as_posix()}: {reason}\n")
+    except OSError as e:
+        bad(f"changelog.md cannot be written ({e})")
+    out({"confirmedByScreenshot": key, "stillOpen": fixable_open(run, bounded=False)[0]})
+
+
 def end_run(skip_report=None, accept_open=None):
     """end-run: write "active": false to module.json (creating it when missing), so the hooks stop acting on the session
-    (run_scope.py). NOT pre-approved: SKILL.md leaves it off allowed-tools and file_guard.py off its SAFE list, so Claude Code
+    (run_scope.py). NOT pre-approved: SKILL.md leaves it off allowed-tools and file_guard.py off its SAFE list, so the agent runtime
     asks the user each time and the model cannot switch the gate off in the middle of a run. It first checks the § 9 report at
     <run>/report.md (report_gaps); `--skip-report-check "<reason>"` ends the run anyway and records the reason in module.json.
     It also refuses while merges remain and a fixable key is open (fixable_open); `--accept-open "<reason>"` ends it anyway and
@@ -1625,10 +1822,14 @@ def end_run(skip_report=None, accept_open=None):
                          "--accept-open does not cover them. Fix them; only the user can accept one, and then the change log carries "
                          "`user-accepted: <key> — <the user's own words>` from a prompt typed after the key was opened"]}, 2)
     if open_ and not accepted:
+        work = [k for k in open_ if k.startswith("work:")]
         out({"ended": False, "openKeys": open_, "mergesLeft": left,
              "reasons": [f"{len(open_)} open defect key(s) and {left} merge(s) left in this segment: fix them in another iteration (§ 5 to "
                          "§ 8). A key that needs the user's decision is logged `needs-user: <key> — <reason>` and the loop goes on with the "
-                         "rest; `--accept-open \"<reason>\"` ends the run anyway and lists the keys as unresolved"]}, 2)
+                         "rest; `--accept-open \"<reason>\"` ends the run anyway and lists the keys as unresolved"]
+                        + ([f"{', '.join(work)}: the run's one UI-fidelity round is not finished (runtime-pass.md, \"Visual parity\" and "
+                            "\"Try CSS in the page first\"): the CSS trial, the analyst's judgement of it, one style-only block with the "
+                            "CSS it kept, and its widget fixes. They are steps, not decisions: needs-user does not park them"] if work else [])}, 2)
     module = {**_read_module(run), "active": False, "endedAt": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     if gaps:
         module["reportCheckSkipped"] = {"reason": skip_report.strip(), "gaps": gaps}
@@ -1695,7 +1896,7 @@ def _runtime_return(results_p, ret_p):
     p, note = tester_return_for(results_p, ret_p, rdir)
     if p is None:
         out({"verdict": "untrusted", "problems": [f"no hook-saved tester return in {rdir} names {results_p} as its resultsPath: the hand-back "
-             "of this pass was not captured (or is not the tester's own). Ask the tester to hand back again (SendMessage), then run "
+             "of this pass was not captured (or is not the tester's own). Ask the tester to hand back again (continue it: SendMessage in Claude Code; where the runtime cannot, run the pass with a new tester), then run "
              "check-runtime again"]}, 2)
     return str(p), note
 
@@ -1743,9 +1944,17 @@ def _save_runtime_check(results_p, verdict, signatures=None, pass_info=None):
             passes = (passes + [{"at": round(time.time(), 3), "keys": sorted(set(signatures) | set(info.get("carried") or [])),
                                  "sha": verdict.get("resultsSha256"), "mode": info.get("mode") or "behaviour",
                                  "screens": list(info.get("screens") or []), **_through_apply()}])[-60:]
+        # the latest trusted verdict per key: a pass that does not test a key leaves its verdict as it was (reopened_check_bugs)
+        latest = dict(prev.get("latestVerdicts")) if isinstance(prev.get("latestVerdicts"), dict) else {}
+        for v in verdict.get("testerVerdicts") or []:
+            if isinstance(v, dict) and isinstance(v.get("name"), str) and isinstance(v.get("verdict"), str):
+                latest[v["name"]] = v["verdict"]
         _write_json(p, {"at": _stamp(), "resultsPath": str(results_p), "verdict": verdict.get("verdict"),
                         "sensitiveKeys": verdict.get("sensitiveKeys") or [], "resultsSha256": verdict.get("resultsSha256"),
                         "ledgerKeys": verdict.get("ledgerKeys") or [], "harness": verdict.get("harness") or [],
+                        "testerVerdicts": verdict.get("testerVerdicts") or [],
+                        "traditionalFailed": sorted(set(verdict.get("traditionalFailed") or []) | set(prev.get("traditionalFailed") or []))[:100],
+                        "latestVerdicts": dict(list(latest.items())[-200:]),
                         "signatureHistory": hist, "signedSha256": signed, "passes": passes})
     except Exception:
         pass
@@ -3179,7 +3388,7 @@ def shard_units(units, size):
     n = min(n, MAX_SHARDS)
     groups = {}
     for u in units:
-        groups.setdefault(re.split(r"[_/]", u, 1)[0], []).append(u)
+        groups.setdefault(re.split(r"[_/]", u, maxsplit=1)[0], []).append(u)
     # A prefix group larger than a shard is cut into pieces of `size`, so one analyst never gets most of the module.
     pieces = [g[i:i + size] for g in groups.values() for i in range(0, len(g), size)]
     bins = [[] for _ in range(n)]
@@ -3237,6 +3446,8 @@ def main(argv=None):
     p.add_argument("--keys-file", help="a JSON list of the open defect keys (or one key per line)")
     p = sp.add_parser("add-key"); p.add_argument("key"); p.add_argument("--reason", required=True, help="the user's report, in a few words")
     p = sp.add_parser("needs-user"); p.add_argument("key"); p.add_argument("--reason", required=True, help="the decision or input the key needs")
+    p = sp.add_parser("check-bug"); p.add_argument("key"); p.add_argument("--evidence", required=True, help="the failing check's screenshot")
+    p.add_argument("--reason", required=True, help="what the screenshot shows the behaviour doing")
     p = sp.add_parser("render-report"); p.add_argument("--run-dir", help="the run folder (default: the current run, t2r-runs/current.json)")
     p = sp.add_parser("final-audit"); p.add_argument("--units", required=True)
     p.add_argument("--run-dir", help="the run folder (default: the current run, t2r-runs/current.json)")
@@ -3265,6 +3476,8 @@ def main(argv=None):
     import served_check  # served-check: is the last applies' CSS / JavaScript in the build the server serves?
     served_check.add_parsers(sp)
     a = ap.parse_args(argv)
+    import next_steps
+    next_steps.CURRENT = a.cmd   # every command's output names the step after it (next_steps.NEXT)
     if a.cmd in RUN_CONTROL_CMDS and os.environ.get(RUN_CONTROL_ENV) != "1":
         bad(f"{a.cmd} starts, switches or ends a run, so the user approves it: run it as "
             f"`bash <skill>/scripts/hook.sh run_control {a.cmd} ...`, not through t2r_tools")
@@ -3336,6 +3549,8 @@ def main(argv=None):
         add_key(a.key, a.reason)
     if a.cmd == "needs-user":
         needs_user(a.key, a.reason)
+    if a.cmd == "check-bug":
+        check_bug(a.key, a.evidence, a.reason)
     if a.cmd == "final-audit":
         final_audit(a.units, a.run_dir)
     if a.cmd == "render-report":

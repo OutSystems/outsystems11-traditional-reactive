@@ -12,6 +12,8 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(SKILL / "scripts"))
 from test_run_rules import Project, py, tool, apply_evt, GUARD  # noqa: E402
 import converter_leftovers as L  # noqa: E402
+import sys as _sys, os as _os; _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))  # noqa: E401,E402
+import t2r_layout  # noqa: E402,F401  (tests/t2r_layout.py: scripts start from their compiled files)
 
 
 def unused(name, kind="IClientAction"):

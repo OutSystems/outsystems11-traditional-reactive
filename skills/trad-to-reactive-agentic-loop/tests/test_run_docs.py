@@ -126,6 +126,27 @@ class Docs(unittest.TestCase):
         self.assertIn("## Unchanged screens", s)
         self.assertIn(": About.", s)
 
+    def test_a_check_confirmed_by_screenshot_is_reported_as_working_not_as_work_for_the_user(self):
+        (self.run_ / "screens.json").write_text(json.dumps(["Chart"]))
+        (self.run_ / "runtime").mkdir()
+        (self.run_ / "runtime" / "pass-1.json").write_text(json.dumps({"verdict": "fail", "screens": [
+            {"name": "Chart", "passed": ["screen:Chart"], "failed": ["screen:Chart:pie", "screen:Chart:sort"]}]}))
+        self.log("check-bug: screen:Chart:pie \u2014 /s/pie.png: the pie shows 3 slices, as in Traditional")
+        self.write()
+        self.assertIn("**Confirmed by screenshot (the check was wrong)**: screen:Chart:pie", self.doc("decisions.md"))
+        self.assertNotIn("screen:Chart:pie", self.doc("HANDOFF.md"))
+        s = self.doc("screens.md")
+        self.assertIn("Confirmed by screenshot", s)
+        needs = s.split("What needs you:")[1]
+        self.assertIn("1 behaviour(s) failed in the last pass: screen:Chart:sort", needs)   # the confirmed one is not left to the user
+        self.assertNotIn("screen:Chart:pie", needs)
+        # a later pass judged it a real defect: the old confirmation no longer hides the failure
+        (self.run_ / "runtime-check.json").write_text(json.dumps({"latestVerdicts": {"screen:Chart:pie": "defect"}}))
+        self.write()
+        s = self.doc("screens.md")
+        self.assertNotIn("Confirmed by screenshot", s)
+        self.assertIn("screen:Chart:pie", s.split("What needs you:")[1])
+
     def test_plan_lists_the_order_the_reasons_of_every_run_of_the_plan_and_the_contracts(self):
         line = "plan: convert B, A (requested: A; decided: \"until it is done\")"
         b = run_of(self.proj, "B_Reactive_kb", current=False); b.mkdir()

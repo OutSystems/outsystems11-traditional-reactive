@@ -164,7 +164,9 @@ functions (`TODO: Mock of server function …`) once their callers read the real
   delete (exit 1) is fine. The lambda
   checks each unit again before deleting it. The apply guard refuses the apply without a probe of the same names since the last saving
   apply, or with a server name the Traditional module has; the merge gate counts it as changing no unit. `render-report` lists what
-  was deleted in § 9.
+  was deleted in § 9. Its deletions need no `getReferrers` of yours, before or after the merge: the `UnusedUserAction` warning is the
+  lookup, and after the merge the unit is gone, so a lookup fails with "not found" (the pre-merge checklist's lookup covers what you
+  delete yourself).
 - **What it also tells you:** `stillReferencedStandIns`, converter mocks something still calls. Each is a caller the repointing missed
   (an extended property, an argument, a condition: `getReferrers` on the mock after the merge lists them), unless the change log says
   why it stays (a producer the user must add).
@@ -206,6 +208,12 @@ aren't sure which *other* object(s) still target the old one; resolve which inst
 (e.g. a renumbered `Popup_Editor3` vs `Popup_Editor4` after a sibling was deleted — instance names shift) is
 the one actually wired to what you're fixing; or propagate a fix to every caller of a reusable action. This
 applies generally, not only to the delete-safety case above.
+
+`name` is the object's own name, as `getActionNames` or the dump prints it: `Item_Tag`, never a folder path such as
+`ToBeFixed/Item_Tag` (folders are not part of a name, and that lookup fails). A nested target alone is a path, and only through its
+owner: `Entity.Attribute`, or `<Owner>/<Name>` with the nested type (`aggregate`, `dataAction`, `variable`, `screenAction`). Look an
+object up before you delete it, never after: once a merge removed it (you, or `gen-leftovers --apply`), `getReferrers` answers "not
+found".
 
 ## § 5.2 — Effort budget, channel choice & stuck detection
 A fix can be correct in principle and still be a bad use of the run because the only available *channel* for it
@@ -249,7 +257,7 @@ publish. When Service Studio restarts or crashes, the module reopens without the
 without the unpublished merges too when Service Studio closed. Converting again makes a different module with another key, so a
 later merge would overwrite the whole module: never convert again, recover the same module. `run_log` logs every publish to
 `<run>/publishes.log`, so the tools know what the environment already holds. First, in every case: a new session token if Service
-Studio restarted; `run_control reset-run --resume --module-key <key>` in a new Claude session when the old one is gone; reopen or
+Studio restarted; `run_control reset-run --resume --module-key <key>` in a new agent session when the old one is gone; reopen or
 re-create the Traditional comparison base (a clone of a system module is cloned again; it gets a new key, so log it). Then the first
 case that fits:
 - **(a) The module is still open in Service Studio and only the edit session is gone:** start a new edit session and run

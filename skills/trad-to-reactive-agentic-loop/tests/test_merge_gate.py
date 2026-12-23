@@ -842,6 +842,13 @@ class History(GateCase):
         (self.run_ / "runtime-check.json").unlink()
         self.deny("no signatures: fail closed", "reappeared")
 
+    def test_a_key_parked_for_the_user_never_reappears(self):
+        self.at_merge(4, hist=[["console:Detail", "b"], ["b"], ["console:Detail"]])
+        self.runtime_sigs({"console:Detail": ["failed to load", "failed to load"]})
+        self.deny("closed, then reported again", "reappeared")
+        w(self.run_ / "changelog.md", "needs-user: console:Detail \u2014 the server-side validation message, as in Traditional\n")
+        self.allow("parked for the user: not a fix that came undone")
+
     def test_shrink_in_last_iteration_passes(self):
         self.at_merge(4, hist=[["a", "b"], ["a", "b", "c"], ["a", "b"]])
         self.allow("shrank in the last iteration")

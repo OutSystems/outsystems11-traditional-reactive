@@ -143,6 +143,19 @@ class Metrics(unittest.TestCase):
         self.assertEqual(rep["byKind"]["runtime"]["count"], 2)
         self.assertEqual(round(rep["byKind"]["runtime"]["seconds"]), 600)
 
+    def test_a_subagent_call_is_not_a_manager_call(self):
+        # the subagents log their own calls (decision_log.py); the stages, counts and silences stay the manager's
+        self.standard()
+        base = json.loads(self.run_metrics("--json")[1])
+        rows = (self.run_ / "decision-log.jsonl").read_text(encoding="utf-8").splitlines()
+        extra = [json.dumps({"ts": iso(T0 + dt)[:19] + "Z", "t": T0 + dt, "event": "PostToolUse", "tool": tool, "agent": "t2r-runtime-tester",
+                             "agentId": "a1", "in": {}, "out": out, "failed": False})
+                 for dt, tool, out in ((2200, "Bash", ""), (2300, "mcp__servicestudio__omlMerge", '{"merged": true}'))]
+        (self.run_ / "decision-log.jsonl").write_text("\n".join(rows + extra) + "\n", encoding="utf-8")
+        rep = json.loads(self.run_metrics("--json")[1])
+        self.assertEqual([(s["label"], round(s["seconds"])) for s in rep["stages"]], [(s["label"], round(s["seconds"])) for s in base["stages"]])
+        self.assertEqual(round(rep["excluded"]["idle"]["seconds"]), round(base["excluded"]["idle"]["seconds"]))
+
     def test_a_refused_merge_is_not_a_milestone(self):
         self.standard()
         rep = json.loads(self.run_metrics("--json")[1])

@@ -37,8 +37,11 @@ is not converted. When the call returns, `listOpenModules` says whether the modu
 
 ### A producer that is not converted
 
-When a producer module the Traditional module uses has not been converted to Reactive, the conversion warns about it, and the
-unattended conversion goes on: the converted module holds mock stand-ins for that producer's blocks and references. Converting the
+When a producer module whose UI the Traditional module uses (its screens, web blocks, themes or images) has not been converted to
+Reactive, the conversion warns about it, and the unattended conversion goes on: the converted module holds mock stand-ins for that
+producer's blocks and references. A Traditional producer the module takes only server actions, entities or structures from is not one
+of them: the Reactive module references those directly, Service Studio does not warn about it, and it is never converted
+([`convert-producers-first.md`](convert-producers-first.md), "Only UI makes a producer one to convert"). Converting the
 producer first avoids them. Step 2a decides it before the conversion, from the module's references and the user's words
 ([`convert-producers-first.md`](convert-producers-first.md)); where it was skipped, or the user chose the stand-ins, this call goes on
 unattended and the skill neither stops the conversion for it nor converts a producer itself.

@@ -32,6 +32,13 @@ These each cost a compile round-trip; use the right-hand column.
 | `Entities.LegendPosition.Bottom` | `Entities.LegendPosition2.Bottom` (the charts library names its enums with a `2`) |
 | `Entities.StackingType.Stacked` | `Entities.StackingType2.Stacked` |
 | a `.Assembly` or `System.…` token in a lambda | rejected by the host; see `model-api-mechanics.md` |
+| `IMobileBlockSignature.Placeholders` | the placeholders of an instance: set `inst.SourceBlock = sig` on a probe instance, then read `inst.PlaceholdersContent` (`p.Placeholder.Name`); see "Finding things" |
+| `INode` | `OutSystems.Model.IFlowNode` (any node of a flow), or `IActionNode` for one that runs an action |
+| `.Name` on a widget of a base type (`IWidget`, an `OfType<…>` of an interface without it) | cast to the concrete widget type first (`IContainer`, `IButton`, `IMobileBlockInstanceWidget` …); `obj.GetType().GetInterfaces()` says which it implements |
+| `IExtendedProperty.Name` | `ep.Property` (the attribute's name), and `ep.Value` for its expression |
+| `IScreenAction.Flow` | `action.Nodes` (a node has no `Name` either: tell nodes apart by type, `OfType<…>`, and by what they target) |
+| `HomeScreen` in a `runQuery` | `Root { DefaultScreen { Name } }` |
+| `widget.MoveToStart()` | `widget.MoveBeforeSibling(<first sibling>)`, or `MoveToStart(widget)` on the sequence that holds it (`ISequence<T>`) |
 
 ## Pattern blocks (a converted UI-pattern library)
 
@@ -81,6 +88,14 @@ Every one of them has a `Postback` event. A block of the Traditional pattern lib
   ```
   The two deletes are what the converter's own output does (comment "Deleting Widgets that are created by default when instantiating an IRadioGroup / IRadioButton"); without them the group keeps the defaults beside the real options (an old run left the default radios beside the real options and then renumbered every radio, so the real options ended up with the wrong values). **Check after the apply:** the group holds exactly the Traditional option count and every radio's value equals the Traditional value. Never renumber the values to clear `Value must be set`; fix the missing value on the offending radio (the `ExpressionDefinition` line above).
 - **Dropdown** (replaces `ComboBox`): `dd.SetVariable("SelectedItem"); dd.SetList("GetItems.List"); dd.SetValues("Item.Id"); dd.SetLabels("Item.Label"); dd.OnChange.Destination = action;` Values and labels name the record by entity, not by `GetX.List.Current`.
+- **A filter Dropdown that starts empty** (a Traditional `ComboBox` with a special "All" or blank option, whose variable stays empty so the
+  list shows every record; also called a prompt, an empty or null option, a placeholder option or an "All" option): give the Reactive Dropdown an empty value, `dd.SetEmptyValue("\"All\"")` (the Traditional option's own text),
+  and keep its variable and `OnChange` as they are. Without it, when the variable's value is not in the list (an empty identifier never
+  is), the Dropdown writes the list's first value into the variable as it renders and fires `OnChange`: the screen opens filtered by
+  the first item instead of showing all. With an empty value set, the widget leaves the variable as it is and fires nothing. Do not
+  work around it with a second variable or a flag that skips the first `OnChange`: a stand-in variable that the filter no longer reads
+  stopped filtering altogether in one run, and a skip-once flag depends on the widget firing exactly once. Read the Traditional
+  `ComboBox`'s special option first, and confirm at runtime that the screen opens unfiltered and that choosing an item filters.
 - **Button:** `btn.SetStyle("\"btn\""); btn.OnClick.Destination = action; btn.CreateWidget<ITextWidget>().Text = "Reset";`. A Traditional button's label becomes the text child.
 - **A list of cards:** `list.SetSource("GetItemData.ByCategory")`; the item is `list.Widgets.OfType<IContainer>().First()`; the converter's margin expression on that container's `class` extended property (`If(...CurrentRowNumber > 0, "ThemeGrid_MarginGutter", "")`) names the old source, so re-set it when you change the source: `foreach (var ep in c.ExtendedProperties.ToList()) if (ep.Property == "class") ep.SetValue("If(GetItemData.ByCategory.CurrentRowNumber > 0, \"ThemeGrid_MarginGutter\", \"\")");`.
 - **If widget:** `iff.SetCondition("...")`, then `iff.TrueBranch.CreateWidget<T>()` and `iff.FalseBranch.CreateWidget<T>()`.

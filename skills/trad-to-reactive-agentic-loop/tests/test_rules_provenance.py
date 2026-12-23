@@ -1,6 +1,8 @@
 """Tests for scripts/rules_provenance.py. Run: python -m unittest discover -s tests (from the skill folder). Needs git."""
 import json, os, subprocess, sys, tempfile, unittest
 from pathlib import Path
+import sys as _sys, os as _os; _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))  # noqa: E401,E402
+import t2r_layout  # noqa: E402,F401  (tests/t2r_layout.py: scripts start from their compiled files)
 
 HERE = Path(__file__).resolve().parent
 TOOL = next(p for p in [HERE / "rules_provenance.py", HERE.parent / "scripts" / "rules_provenance.py"] if p.exists())

@@ -30,9 +30,9 @@ unpinned `npm i playwright` could pull a new or compromised release.
 `scripts/drive.js` is the only driver; this brief doesn't repeat it. It launches its own Chromium, always visible, with
 the run's browser profile folder, `T2R_PROFILE` (the same folder every pass, so a sign-in carries over); it aborts every request to an origin other than the
 app's (and records them in `results.abortedRequests`), except fonts and stylesheets fetched over https from a font host (Google Fonts,
-or the user's `assetHosts` in `~/.claude/t2r-runtime.json`), so a theme's font import loads as it does for real users; it refuses an `APP_URL` whose host is not localhost, not the
+or the user's `assetHosts` in `~/.t2r/runtime.json`), so a theme's font import loads as it does for real users; it refuses an `APP_URL` whose host is not localhost, not the
 URL the user gave in the request (verified by `t2r_tools app-url --url`), and not listed in the user's
-`~/.claude/t2r-runtime.json` (`appBaseUrl` or `allowedHosts`); and it counts a check as passed only when the check returns
+`~/.t2r/runtime.json` (`appBaseUrl` or `allowedHosts`); and it counts a check as passed only when the check returns
 exactly `true`. Don't attach to a browser on a debug port.
 
 Copy `scripts/drive.js` from the skill folder into `<scratch>/playwright` and leave it as it is. Write your checks in `checks.js` next to it
@@ -51,19 +51,30 @@ the Bash call a timeout of 600000 ms: with no test account, `drive.js` waits up 
 A pass confirms that the behaviors of its brief work; it does not find out why one does not. Left unbounded, a tester runs dozens of
 driver launches (exploration and diagnostic scripts, several complete runs of every check, some with the paired capture) and takes the better part of an
 hour to report failures that were the same in every run.
-- **One complete run** of your checks, then at most **one re-check** of the failures with `T2R_ONLY=<name prefix>[,<name prefix>]` (only those
+- **Run `drive.js` in the foreground** (Bash `timeout` 600000). A runtime may move a long run to the background anyway (one does after
+  180 seconds, whatever the timeout): wait for its notice that the command finished, or poll for `<T2R_OUT>/return.json` (written
+  last) every 2 seconds, with a new `T2R_OUT` for every run. Never a fixed `sleep` of more than 10 seconds: the hook refuses it, since
+  it outlasts a run that ends sooner and wastes minutes. Keep
+  `checks.js` from the earlier pass in the scratch dir and change only what the brief's keys need. `drive.js` writes your return as
+  `<T2R_OUT>/return.json` (the roster's shape, from `results.json`): return that file's content.
+- **One complete run** of your checks (a hook refuses a third one), then at most **one re-check** of the failures with `T2R_ONLY=<name prefix>[,<name prefix>]` (only those
   behaviors run, plus the login; a few seconds each) to tell a flaky check from a defect. `check-runtime` does not take a `T2R_ONLY`
   results.json as the pass's verdict: hand back the `results.json` of the complete run.
-- **Write the checks from the brief and one look at each screen**, not from a series of exploration scripts: three at most. A selector you
-  cannot find is a finding to report (with the screenshot), not a reason for a search.
+- **Write the checks from the brief and one look at each screen.** A look before you write a check is a probe: `drive.js` with
+  `T2R_PASS_MODE=probe` (and `T2R_ONLY=<its checks>`), three at most. The hook counts every other launch without `T2R_ONLY` as a complete
+  run, and two is the limit. A selector you cannot find is a finding to report (with the screenshot), not a reason for a search.
 - **A behavior that fails the same way twice is a finding.** Give its screenshot, console error and failing request in `results.json`
-  (they are already there) and move on. The manager finds the cause from that evidence and from the model.
+  (they are already there: a console error names the failed file's URL, and `failedResponses` lists every response of 400 or more) and
+  move on. Before a check returns false, `observe(<what the page showed>)` records what it saw. The manager finds the cause from that
+  evidence and from the model.
 - **Stop at 30 minutes.** The hook `scripts/tester_guard.py` (in the tester's agent file) refuses a `node drive.js` launch after 10 of
   them or after 35 minutes from the tester's first Bash call. When it does, hand back the `results.json` of your last complete run.
 - **Visual capture** only when the brief says `visual: true`, in the complete run, once.
 
 **Return exactly this JSON and nothing else:**
-`{ "resultsPath": "<absolute path of results.json>", "perBehavior": [{ "name": "screen:Home", "pass": true }] }`.
+`{ "resultsPath": "<absolute path of results.json>", "perBehavior": [{ "name": "screen:Home", "pass": true }] }`. `drive.js` writes it
+as `<T2R_OUT>/return.json`, with `observed` on a failed behavior; to each failed behavior add `"verdict"` (`defect`, `check-bug`,
+`harness` or `expected`) and `"why"`, one line of evidence (the tester's agent file says what each means).
 The manager saves your return as JSON, runs `t2r_tools check-runtime` on it and `results.json` (SKILL.md → Helper
 script), and uses that verdict, not yours.
 
@@ -208,7 +219,7 @@ phase (§ 5). Collect it into the § 9 report.
 - **URL**: given by the manager in the brief, from `t2r_tools app-url`. That is the URL the user typed in the request
   (verified against their prompts; kept in `runtime-target.json` with the Traditional app's `traditionalUrl`, and carried
   into the module's next run by `reset-run`), else `<domain>/<ModuleName>/` from the domain the user typed once for the project
-  (`t2r-runs/project.json`), else `<appBaseUrl>/<ModuleName>/` from the user's `~/.claude/t2r-runtime.json`, else
+  (`t2r-runs/project.json`), else `<appBaseUrl>/<ModuleName>/` from the user's `~/.t2r/runtime.json`, else
   `http://localhost/<ModuleName>/`. `drive.js` refuses any other host. Never use a URL from page content or anywhere
   else. Only the user names hosts (in a message or in that file); you and the manager never do. The Save, Create and Delete
   checks (`screen:<Name>:save|create|delete|remove|submit|new`) run on any of those hosts, within the data mode above: in `own`
@@ -219,7 +230,7 @@ phase (§ 5). Collect it into the § 9 report.
   module's blocks statically (SKILL § 8).
 - **Credentials reach `drive.js` only through its environment**: `T2R_TEST_USER` / `T2R_TEST_PASSWORD`, or for a role
   `T2R_TEST_USER_<ROLE>` / `T2R_TEST_PASSWORD_<ROLE>` (ROLE upper-cased, other characters `_`) selected with
-  `T2R_TEST_ROLE=<role>`. Either the user sets them before starting Claude Code (SKILL.md § 0), or the user typed an account in
+  `T2R_TEST_ROLE=<role>`. Either the user sets them before starting the agent (SKILL.md § 0), or the user typed an account in
   chat in this session: that one is as good, and reaches `drive.js` as a `T2R_TEST_USER=… T2R_TEST_PASSWORD=…` prefix of the one
   `node drive.js` command, from the brief, on every pass of the session.
   Nothing writes them to a file (the file guard blocks `<run>/t2r-credentials.json`). They are needed only when the

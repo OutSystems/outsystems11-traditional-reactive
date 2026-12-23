@@ -5,7 +5,12 @@ applyModelApiCode, any module of an active run:
   - a lambda that disables a node (`.IsDisabled = true`) is blocked: the node is TrueChange-clean but the publish fails on it
     (`Internal Error`, `Object not found: NodesNotShownInESpaceTree…`); delete the node and rewire instead.
   - the first apply of the run waits until the manager has read reference/model-api-mechanics.md;
-  - a lambda that calls `.Delete(` waits until the manager has read reference/manager-procedures.md.
+  - a lambda that calls `.Delete(` waits until the manager has read reference/manager-procedures.md;
+  - a lambda the manager wrote (not one passed by reference) that works on widgets or block instances (WIDGET_API), a throw-probe
+    included, waits until the manager has read
+    reference/widget-recipes.md: without it, probes compile against names that file says do not exist (Placeholders, a widget's
+    Name), and a Dropdown is reported as having no empty option when its recipe sets one.
+  Each read counts once per session: one made for another run of the project in the same session (a producer's) is enough.
   - a gen-leftovers apply (converter_leftovers.py: the converter's unused mocks, client copies and GetAll<Entity> functions) waits until
     the probe of the same names ran after the last saving apply, and is refused when it names a server action the Traditional module
     has. It changes no unit the audit reads (merge_gate counts it as fastpath), so the runtime-pass and shared-edit checks skip it.
@@ -34,16 +39,17 @@ applyModelApiCode, any module of an active run:
     that changes no unit (merge_gate.classify_apply says "fastpath": whitelist, inert-ui, css-only, layout-only) stales no audit and goes ahead.
 Agent, subagent t2r-runtime-tester (check_tester):
   - the prompt says which pass it is, on one line `T2R-PASS: behaviour | visual | css-trial | probe`: a run that never asked was
-    always a full behaviour pass, about 4x the time of a visual one after a style-only change (seen in a real run).
+    always a full behaviour pass, about 4x the time of a visual one after a style-only change.
   - after the first trusted pass, a behaviour or visual pass waits for `t2r_tools runtime-scope` run after the last apply (it saves
     runtime-scope.json). `visual` needs a scope whose mode is visual (every apply style-only): a visual pass after a behaviour change
     would leave that change untested. `behaviour` when the scope says visual is a checkpoint and says so: `T2R-PASS: behaviour
     checkpoint` (before the wrap-up, final-audit wants one; or the user asked). css-trial and probe are never a pass (check-runtime
     refuses their results) and go at any time.
 Agent, any t2r agent but the unit dumper (check_question):
-  - while missing-refs.json has an `ask` (references the user must add) that was not resolved, the launch waits until a main-agent
-    message has sent the startup question (a line `T2R-QUESTION: ...`): two real runs asked after 1h18m, or never, and spent rounds on
-    placeholder layouts meanwhile.
+  - the launch waits until `t2r_tools startup-question` has written startup-question.json (newer than missing-refs.json) and, when it
+    asks something (or missing-refs.json has an unresolved `ask`), until a main-agent message has sent the question (a line
+    `T2R-QUESTION: ...`): a question asked late, never, or only in the model's reasoning leaves the rounds before it working on
+    placeholder layouts and a tester with no account.
 Agent, subagent t2r-unit-dumper:
   - any list entry is blocked: every kind has a bulk read (gen-dump for server actions, gen-dump --client, gen-dump-ui for blocks,
     gen-dump-ui --screens), and the hook saves the result to <run>/reads/. A prompt line `T2R-DUMPER-FALLBACK: <reason>` lets the
@@ -67,7 +73,10 @@ from pathlib import Path
 
 DISABLE = re.compile(r"\.\s*IsDisabled\s*=\s*true\b")
 DELETE = re.compile(r"\.\s*Delete\s*\(")
-MECHANICS, PROCEDURES = "model-api-mechanics.md", "manager-procedures.md"
+MECHANICS, PROCEDURES, RECIPES = "model-api-mechanics.md", "manager-procedures.md", "widget-recipes.md"
+# Model API names a lambda uses only when it works on a screen's or block's widgets or block instances
+WIDGET_API = re.compile(r"\bSourceBlock\b|\bPlaceholders(?:Content)?\b|BlockInstanceWidget\b|\bIDropdown\b|\bCreateWidget\s*<"
+                        r"|\bGetAllDescendantsOfType\s*<")
 FALLBACK = re.compile(r"^\s*T2R-DUMPER-FALLBACK:\s*\S", re.M)
 BULK_KINDS = ("server", "block", "client", "screen")
 STALE_AFTER = 90 * 60   # a launch with no return after this long is lost, not running: it no longer holds the applies back
@@ -144,6 +153,28 @@ def manager_rows(run):
     return rows
 
 
+def session_rows(run, session):
+    """The manager's rows of this run, plus its rows in the other runs of the project from the same session: a reference read for the
+    producer's run of a session counts for the consumer's run of that session (the file is still in the manager's context)."""
+    rows = manager_rows(run)
+    if not session:
+        return rows
+    for d in Path(run).parent.parent.glob("*/run"):
+        if d.resolve() != Path(run).resolve():
+            rows.extend(r for r in manager_rows(d) if r.get("session") == session)
+    return rows
+
+
+def by_reference(evt):
+    """True when the call passed its lambda by reference (a gen-* command or fix-refs wrote it, code_ref.py): the manager did not write
+    that code, so the widget-recipes read it needs does not apply to it."""
+    try:
+        import code_ref
+        return code_ref.reference(code_ref.code_of(evt.get("tool_input"))) is not None
+    except Exception:
+        return False
+
+
 def has_read(rows, name):
     for r in rows:
         if r.get("tool") in ("Read", "Grep", "Bash") and not r.get("failed") and name in json.dumps(r.get("in", {})):
@@ -178,8 +209,10 @@ def check_names(run, code):
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import t2r_extra
         problems = t2r_extra.names_exist(code, json.loads(facts.read_text(encoding="utf-8")))
-    except Exception:
-        return   # an unreadable facts file or a scan error is not a reason to refuse an apply
+    except Exception as e:   # an unreadable facts file or a scan error is not a reason to refuse an apply, but it is reported
+        print(f"apply_guard: the facts.json name check could not run ({type(e).__name__}: {str(e)[:200]}); the apply goes ahead "
+              "unchecked", file=sys.stderr)
+        return
     if problems:
         block("this lambda names something the module does not have (facts.json, from gen-facts): " + "; ".join(problems[:6])
               + (f" and {len(problems) - 6} more" if len(problems) > 6 else "")
@@ -271,20 +304,27 @@ def check_apply(run, evt, code=None):
                   "ends in `throw`) is not held back.")
     rows = None
     if not applied_before(run):
-        rows = manager_rows(run)
+        rows = session_rows(run, evt.get("session_id"))
         if not has_read(rows, MECHANICS):
             block(f"read reference/{MECHANICS} before the first applyModelApiCode of the run (SKILL.md trigger line), then send this call again.")
     if DELETE.search(code):
-        rows = manager_rows(run) if rows is None else rows
+        rows = session_rows(run, evt.get("session_id")) if rows is None else rows
         if not has_read(rows, PROCEDURES):
             block(f"this lambda deletes something. Read reference/{PROCEDURES} → \"Never delete a unit just because nothing uses it\" "
                   "and \"§ 5.0\" before the first removal of the run, then send this call again.")
+    if WIDGET_API.search(code) and not by_reference(evt):
+        rows = session_rows(run, evt.get("session_id")) if rows is None else rows
+        if not has_read(rows, RECIPES):
+            block(f"this lambda works on widgets or block instances. Read reference/{RECIPES} (\"Names that do not exist\", \"Finding "
+                  "things\" and the recipe for the widget you change) before the first one of the run, a probe included, then send "
+                  "this call again.")
     leftovers = check_leftovers(run, code)
     import fixes
     gap = fixes.review_gap(run, code)
     if gap:
         block(gap)
-    check_full_dump(run, code)
+    check_css_trial(run, code)
+    check_full_dump(run, code, target_label(run, evt))
     if not is_read_only(code) and is_comment_only(code):
         block("this lambda only edits the Text or IsReminder of comment nodes: no behaviour changes, and a converter reminder is the "
               "developer's cue. Close a stand-in gap by reaching the real implementation (re-point the callers), or explain it in the change "
@@ -548,7 +588,56 @@ def full_dump_names(code):
     return {n for body in found for n in re.findall(r'"([^"]+)"', body)}
 
 
-def check_full_dump(run, code):
+def target_label(run, evt):
+    """"Reactive" when the apply acts on the run's module, "Traditional" otherwise (the only other module a run reads in full)."""
+    try:
+        from run_scope import same_module, _read_module
+        return "Reactive" if same_module(evt, _read_module(run)) else "Traditional"
+    except Exception:
+        return None
+
+
+def check_css_trial(run, code):
+    """A style-only block (style_block.parse: the lambda `gen-css --layout` builds) carrying the UI-fidelity analyst's CSS goes in
+    only after that CSS was tried in the page: a css-trial capture packed by visual-packet (trial/tried.jsonl) since the newest
+    candidate collect-css wrote. A trial costs no merge, no publish and no audit; CSS tried in the module costs all three
+    (ui-fidelity.md, "Try CSS in the page first"). A run with no UI-fidelity CSS (a producer run, which has no paired capture, or
+    CSS moved from a Traditional stylesheet the Reactive app does not serve) has nothing to try: its style block goes in as is. A
+    check that cannot run blocks: it never lets a style block through unchecked."""
+    try:
+        import style_block, visual_parity
+        if not style_block.parse(code):
+            return
+        has_fidelity_css = any(visual_parity.css_findings(r) for _, _, r in visual_parity.fidelity_returns(run))
+    except Exception as e:
+        block(f"blocked: the CSS-trial check could not run ({type(e).__name__}: {str(e)[:200]}). This is a skill bug: report it, and "
+              "do not work around the guard.")
+    td = Path(run) / "trial"
+    cands = sorted(td.glob("candidate-*.css"), key=lambda p: p.stat().st_mtime) if td.is_dir() else []
+    if not cands and not has_fidelity_css:
+        return
+    if not cands:
+        block("blocked: [work left] this style block's CSS was never tried in the page. CSS comes from the UI-fidelity analyst's "
+              "proposedEdit.css: `t2r_tools collect-css`, one tester call with `T2R-PASS: css-trial` on that candidate, `visual-packet` on "
+              "its capture, then the CSS that worked goes in here (ui-fidelity.md, \"Try CSS in the page first\").")
+    newest = cands[-1].stat().st_mtime
+    tried = []
+    try:
+        for line in (td / "tried.jsonl").read_text(encoding="utf-8").splitlines():
+            r = json.loads(line)
+            if isinstance(r, dict) and isinstance(r.get("at"), (int, float)):
+                tried.append(r["at"])
+    except (OSError, ValueError):
+        pass
+    if not any(t >= newest for t in tried):
+        block(f"blocked: [work left] {cands[-1].name} was not tried yet: one tester call with `T2R-PASS: css-trial` and "
+              f"T2R_TRY_CSS={cands[-1]}, then `visual-packet` on its capture (the analyst keeps what worked), then this apply.")
+
+
+def check_full_dump(run, code, target=None):
+    """A gen-dump-all lambda that dumps (nearly) the whole module again while its dumps exist. The lambda is judged against the module
+    it runs on (`target`: "Reactive" or "Traditional"): the two modules of a conversion share most unit names, so a refresh of many
+    Reactive units would otherwise read as a second dump of the Traditional module, and dump-refresh would be refused."""
     names = full_dump_names(code)
     if not names:
         return
@@ -562,11 +651,13 @@ def check_full_dump(run, code):
     except (OSError, ValueError, AttributeError):
         pass
     for label, pool, folder in pools:
+        if target is not None and label != target:
+            continue
         hit = names & pool
         if not pool or len(hit) < 0.8 * len(pool):
             continue
         root = run / "dumps" / folder
-        dump = lambda n: next((root / k / f"{n}.txt" for k in DUMP_KINDS if (root / k / f"{n}.txt").is_file()), None)
+        dump = lambda n, root=root: next((root / k / f"{n}.txt" for k in DUMP_KINDS if (root / k / f"{n}.txt").is_file()), None)
         have = [n for n in hit if dump(n)]
         if len(have) < 0.9 * len(hit):
             continue   # the first dump of the module
@@ -668,25 +759,57 @@ def question_sent(run, evt):
 
 
 def check_question(run, evt):
-    """References the converted module lacks (missing-refs.json `ask`) can only be added by the user, and every placeholder they
-    leave costs fix and capture rounds on a layout that is about to change (seen in two real runs: asked after 1h18m, and never). So
-    no round after the survey starts until the one startup question that asks for them has gone out (the run does not wait for the
-    answer)."""
+    """The run's one question (SKILL.md § 1 step 6) goes out before the first round after the survey: references the converted module
+    lacks, a test account, allow rules and a domain can only come from the user, and every round run without them is spent on
+    placeholders or a tester with no account (a question asked late, never, or composed in the model's reasoning but never sent
+    leaves the first tester with no account). So no analyst, solver, reviewer or tester launch until:
+      - `t2r_tools startup-question` has run (it writes startup-question.json, hook-protected, newer than missing-refs.json), and
+      - when it had something to ask (`ask: true`), a main-agent message carried its `T2R-QUESTION:` line.
+    The question is the final message of a turn (keep_going.py lets that turn end), and the run goes on with the answer. A run whose
+    missing-refs.json has an unresolved `ask` is held the same way, whatever the file."""
     inp = evt.get("tool_input") if isinstance(evt.get("tool_input"), dict) else {}
     typ = str(inp.get("subagent_type", ""))
     if not typ.startswith("t2r-") or typ in SURVEY_AGENTS:
         return
+    sq_p, refs_p = run / "startup-question.json", run / "missing-refs.json"
     try:
-        refs = json.loads((run / "missing-refs.json").read_text(encoding="utf-8"))
+        sq = json.loads(sq_p.read_text(encoding="utf-8"))
+        sq = sq if isinstance(sq, dict) else None
     except (OSError, ValueError):
-        return
-    ask = refs.get("ask") if isinstance(refs, dict) else None
-    if not ask or refs.get("resolvedAt") or question_sent(run, evt):
-        return
-    block("the converted module lacks references only the user can add (missing-refs.json `ask`: " + str(ask)[:300] + "). Send the one "
-          "startup question now, before this round: one message whose first line is `T2R-QUESTION:` and that asks for the references with "
-          "everything else only the user can give (SKILL.md § 1 step 6, reference/startup.md). Then launch this agent in the same turn: "
-          "the run does not wait for the answer")
+        sq = None
+    try:
+        refs = json.loads(refs_p.read_text(encoding="utf-8"))
+        refs = refs if isinstance(refs, dict) else {}
+    except (OSError, ValueError):
+        refs = {}
+    refs_open = bool(refs.get("ask")) and not refs.get("resolvedAt")
+    stale = sq is not None and refs_p.is_file() and refs_p.stat().st_mtime > sq_p.stat().st_mtime + 1
+    if sq is None or stale:
+        if question_sent(run, evt):
+            return   # asked by hand (a run started before startup-question existed): the question went out
+        block(("startup-question.json is older than missing-refs.json: run `t2r_tools startup-question` again" if stale else
+               "the run's one question has not been prepared: run `t2r_tools startup-question`") +
+              " (after missing-refs). It writes the question from missing-refs, permissions-check, the test accounts and app-url. "
+              "When it prints `ask: true`, post its `message` as it is as your final message (first line `T2R-QUESTION:`) and end the "
+              "turn: a question in the middle of a turn may reach the user only as narration. The run goes on with their answer "
+              "(SKILL.md § 1 step 6)")
+    if (sq.get("ask") or refs_open) and not question_sent(run, evt):
+        block("the run's one question is not sent yet: post the `message` of startup-question.json (`t2r_tools startup-question` prints it "
+              "again) as your final message, first line `T2R-QUESTION:`, and end the turn. A question written in your reasoning, or "
+              "in the middle of a turn, is not sent: it reaches the user only as narration they cannot answer. Launch this agent "
+              "after their answer arrives")
+
+
+def check_model(evt):
+    """Every t2r agent runs on the model of the session that starts it (agent-roster.md -> Models): the model the user picked for the
+    conversion. A dispatch that names a model (the dispatch tool's `model` field, whatever the runtime) would override it for that
+    agent, so it is refused, in a run or not."""
+    inp = evt.get("tool_input") if isinstance(evt.get("tool_input"), dict) else {}
+    typ = str(inp.get("subagent_type", "")).split(":")[-1]
+    m = inp.get("model")
+    if typ.startswith("t2r-") and m not in (None, "", "inherit"):
+        block(f"{typ} was dispatched with model {str(m)[:40]!r}: every t2r agent runs on the session's model, the one the user picked "
+              "for the conversion (agent-roster.md -> Models). Dispatch it again without `model`")
 
 
 def check_dumper(run, evt):
@@ -720,6 +843,8 @@ def main():
     is_apply, is_agent = tool.endswith("__applyModelApiCode"), tool == "Agent"
     if not (is_apply or is_agent):
         return
+    if is_agent:
+        check_model(evt)
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from run_scope import run_scope, same_module, foreign_run, foreign_message, project_dir
     run_scope_project = project_dir

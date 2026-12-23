@@ -62,6 +62,9 @@ Rules:
     (an apply after the analyst was launched that changes the unit, plus a `fixed:` or `left:` line), contested (`contested: <unit> —
     <evidence>`), or parked for the user (`needs-user: <unit> — <the decision and the options>`; never a security finding, never
     while its needsTraditional question is unanswered).
+  - the two static checks over the Reactive dumps (static_gate): merge 1, and any merge whose applies changed a unit, needs
+    `t2r_tools selector-check` and `t2r_tools script-risks` run after the last apply that changed a unit (static-checks.json, which
+    only those commands write, over current dumps).
   - a refusal the manager can still answer (an audit, a finding, a read, a ledger entry) starts "<tool> blocked: [work left] ";
     keep_going.gate_stuck never takes it for a stuck gate.
 """
@@ -535,6 +538,20 @@ def applied_since(run, unit, since, units, fastpath, scan, covers):
     return False
 
 
+def fastpath_applied_since(run, unit, since, units, fastpath, scan, covers):
+    """Whether a fast-path apply (CSS, widget properties: no unit the Security audit reads) made after `since` names `unit` in a
+    string. Such an apply changes how the unit looks, which is what a UI-fidelity finding asks for; it still needs no audit."""
+    applies = run / "applies"
+    needle = f'"{unit}"'
+    for f in applies.glob("*.json") if applies.is_dir() else []:
+        if f.stat().st_mtime <= since:
+            continue
+        kind, _, _ = classify_file(f, units, fastpath, scan, covers)
+        if kind == "fastpath" and any(needle in s or s == unit for s in strings(load(f, dict))):
+            return True
+    return False
+
+
 def cleared_by_audit(run, unit, since, units, fastpath, scan, covers):
     """Whether a security finding another analyst raised on `unit` (judged against the state at `since`: when that analyst was
     launched, else when its return was saved) is fixed and re-audited: an apply after `since` changed the unit (a precise apply
@@ -615,6 +632,33 @@ def needs_user(log, unit):
     return re.search(rf"(?<!\w)needs-user:[ \t]*{re.escape(u)}(?!\w)[ \t]+(?:—|-{{1,2}})[ \t]+\S", str(log).lower()) is not None
 
 
+def check_bug(log, key):
+    """True when the change log holds `check-bug: <key> — <screenshot>: <what it shows>` for exactly this runtime key (t2r_tools
+    check-bug writes it): the tester judged the failure a check that asserted the wrong thing and the manager confirmed the behaviour
+    from the screenshot. The key is no defect to fix, and the report lists it as confirmed by screenshot."""
+    k = str(key or "").strip().lower()
+    if not k:
+        return False
+    return re.search(rf"(?<!\w)check-bug:[ \t]*{re.escape(k)}(?!\w)[ \t]+(?:—|-{{1,2}})[ \t]+\S", str(log).lower()) is not None
+
+
+def reopened_check_bugs(run):
+    """The keys whose latest trusted verdict (runtime-check.json latestVerdicts, kept across passes until the key is judged again;
+    else the newest pass's testerVerdicts) is `defect`: newer evidence than any `check-bug:` line for them, so a confirmation by
+    screenshot no longer closes them (a later change can break the same behaviour for real), even after a pass that did not test them."""
+    try:
+        rc = json.loads((Path(run) / "runtime-check.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    if not isinstance(rc, dict):
+        return set()
+    latest = rc.get("latestVerdicts")
+    if isinstance(latest, dict):
+        return {str(k).strip().lower() for k, v in latest.items() if v == "defect" and k}
+    vs = rc.get("testerVerdicts")
+    return {str(v.get("name")).strip().lower() for v in vs or [] if isinstance(v, dict) and v.get("verdict") == "defect" and v.get("name")}
+
+
 def launched_at(v, t):
     """When the analyst was launched (the hook's stamp; a return cannot set it), else when its return was saved."""
     la = v.get("launchedAt")
@@ -623,8 +667,10 @@ def launched_at(v, t):
 
 def error_findings(run, prev_merge, units=(), fastpath=None, scan=None, covers=None, log=None, newest=None, strict=True):
     """Every `error` finding of a UI or Logic analyst the gate weighs before a merge: the newest return of each analyst and shard
-    (newest_gated), severity error, not `kind: polish`, with a unit, a lambda or not. One dict per finding: return (path), type,
-    unit, area, defect, hasLambda, needsTraditional, state:
+    (newest_gated), severity error, not `kind: polish`, with a unit, a lambda or not. Also every UI-fidelity finding that carries a
+    lambda (a widget, layout or property fix), whatever its severity: the run's one UI-fidelity round is its only look at the screens,
+    so a fix it proposes is applied or contested, never parked (`needs-user:` does not close one; `user-accepted:` naming its unit
+    does). One dict per finding: return (path), type, unit, area, defect, hasLambda, needsTraditional, state:
       closed  a `contested: <unit>` line; or a `needs-user: <unit> — <decision>` line (not while its needsTraditional question has
               no `traditional:` answer); or an apply made after the analyst was launched that changed the unit (applied_since) AND a
               `fixed: <unit>` or `left: <unit>` line saying what it did;
@@ -637,9 +683,10 @@ def error_findings(run, prev_merge, units=(), fastpath=None, scan=None, covers=N
     if log is None:
         log = change_log(run)
 
-    def applied(unit, since):
+    def applied(unit, since, fidelity=False):
         try:
-            return applied_since(run, unit, since, units, fastpath, scan, covers)
+            return applied_since(run, unit, since, units, fastpath, scan, covers) or \
+                (fidelity and fastpath_applied_since(run, unit, since, units, fastpath, scan, covers))
         except SystemExit:
             if strict:
                 raise
@@ -652,16 +699,21 @@ def error_findings(run, prev_merge, units=(), fastpath=None, scan=None, covers=N
             continue
         since = launched_at(v, t)
         for f in fs:
-            if not (isinstance(f, dict) and str(f.get("severity", "")).lower() == "error" and f.get("kind") != "polish"
-                    and isinstance(f.get("unit"), str) and f["unit"].strip()):
+            if not (isinstance(f, dict) and f.get("kind") != "polish" and isinstance(f.get("unit"), str) and f["unit"].strip()):
+                continue
+            pe = f.get("proposedEdit") if isinstance(f.get("proposedEdit"), dict) else {}
+            lam = pe.get("modelApiLambda")
+            sev = str(f.get("severity", "")).lower()
+            fid_fix = (typ == "t2r-ui-fidelity-analyst" and sev != "security" and isinstance(lam, str) and bool(lam.strip()))
+            if sev != "error" and not fid_fix:
                 continue
             unit = f["unit"]
             nt = f["needsTraditional"] if isinstance(f.get("needsTraditional"), str) and f["needsTraditional"].strip() else None
-            pe = f.get("proposedEdit") if isinstance(f.get("proposedEdit"), dict) else {}
-            lam = pe.get("modelApiLambda")
-            if logged(log, "contested", unit) or (needs_user(log, unit) and not (nt and not logged(log, "traditional", unit))):
+            parked = (logged(log, "user-accepted", unit) if fid_fix else
+                      needs_user(log, unit) and not (nt and not logged(log, "traditional", unit)))
+            if logged(log, "contested", unit) or parked:
                 state = "closed"
-            elif covers is not None and applied(unit, since):
+            elif covers is not None and applied(unit, since, fid_fix):
                 # an apply on the unit is not enough: the change log says what it fixed (`fixed:`) or what it left undone (`left:`)
                 state = "closed" if logged(log, "fixed", unit) or logged(log, "left", unit) else "unsaid"
             else:
@@ -898,6 +950,34 @@ def leak_gate(run, n, changed, review, last_apply, scoped, applies, units, fastp
               work=True)
 
 
+STATIC_CHECKS = ("selector-check", "script-risks")
+
+
+def static_gate(run, n, changed, review):
+    """The static checks over the Reactive dumps before a merge (SKILL.md § 3 item 6): merge 1 always, a later merge when its applies
+    changed a unit. Each of selector-check and script-risks must have run after the last apply that changed a unit, over current
+    dumps (both refuse stale ones and record their run in static-checks.json, hook-protected). A run with no dumps has nothing to check."""
+    if not (run / "dumps" / "reactive").is_dir() or (n != 1 and not (changed or review)):
+        return
+    try:
+        v = json.loads((run / "static-checks.json").read_text(encoding="utf-8"))
+        v = v if isinstance(v, dict) else {}
+    except (OSError, ValueError):
+        v = {}
+    since = last_unit_change(run)
+    missing = []
+    for check in STATIC_CHECKS:
+        rec = v.get(check)
+        at = rec.get("at") if isinstance(rec, dict) else None
+        if not isinstance(at, (int, float)) or at < since:
+            missing.append(check)
+    if missing:
+        block(f"{' and '.join(missing)} {'has' if len(missing) == 1 else 'have'} not run since the last apply that changed a unit: run "
+              f"`t2r_tools {missing[0]} --append-to <run>/checks.json`" + (f" and `t2r_tools {missing[1]} --append-to <run>/checks.json`" if len(missing) > 1 else "")
+              + " (scripts, seconds; dump-refresh and split-bulk first when they say a dump is out of date). Fix or explain what they report "
+              "(SKILL.md section 3 item 6), then merge", work=True)
+
+
 def next_merge(run, state):
     """(n, retry, mlines, last_allow): the number of the merge this call would be, whether it is a retry of an allowed merge the host
     did not confirm, the non-refused lines of merges.log, and the time of the last allow. The one place the cap arithmetic lives."""
@@ -987,7 +1067,7 @@ def progress_bound(hist, run, base=None):
     """The reason the loop must stop because it made no progress, or None. Both rules read the current segment only and skip an
     empty latest entry. No progress: two iterations in a row closed no key (a new key found while another closed is progress).
     Reappeared: a key closed earlier in the segment is open again; for a runtime key, only when its newest failure has a signature
-    it failed with before (a different assertion on the same behaviour is a new defect)."""
+    it failed with before (a different assertion on the same behaviour is a new defect), and never a key parked with needs-user."""
     if base is None:
         base = segment_base(run.parent / "state")[0]
     seg = segment_entries(hist, base, run)
@@ -995,8 +1075,13 @@ def progress_bound(hist, run, base=None):
         return f"open defects have not shrunk for 2 iterations (no key closed); stop and report to the user. {FOLLOW_UP}"
     fixed = set().union(*(a - b for a, b in zip(seg, seg[1:])))
     sigs = _signatures(run)
+    log = change_log(run)
+    reopened = reopened_check_bugs(run)
+    # a key parked for the user (`needs-user: <key> — …`) or confirmed by screenshot (`check-bug: <key> — …`) is not a fix that came
+    # undone, so it never counts as reappearing; a check-bug the newest pass judged a defect counts again
     back = {k for k in (fixed & seg[-1] if seg else set())
-            if not (isinstance(sigs.get(k), list) and len(sigs[k]) >= 2 and sigs[k][-1] not in sigs[k][:-1])}
+            if not (isinstance(sigs.get(k), list) and len(sigs[k]) >= 2 and sigs[k][-1] not in sigs[k][:-1])
+            and not needs_user(log, k) and not (check_bug(log, k) and k.lower() not in reopened)}
     if back:
         return f"previously fixed defects reappeared: {sorted(back)[:5]}; stop and report to the user. {FOLLOW_UP}"
     return None
@@ -1178,6 +1263,7 @@ def _main():
     else:
         _security_return(run, best, changed, rejected, review, open_units, open_review)
     other_returns(run, max(mtime(run / "merges.log"), last_allow), units, fastpath, _scan, covers)
+    static_gate(run, n, changed, review)   # last: the audit and the findings come first, these scripts take seconds
 
     if os.environ.get("T2R_GATE_DRYRUN"):   # gate-check shows why an apply needed no audit
         note = fastpath_note(applies, window, units, fastpath, _scan, covers)

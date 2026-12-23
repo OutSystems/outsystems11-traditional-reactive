@@ -6,7 +6,10 @@ subagent), with which arguments (shortened, secrets removed) and how it came out
 agent turn it into the report on the run's decisions. It records actions, not reasoning: the reasoning that led to a call is in the
 transcript (the line names its path once), and the manager's own account is <run>/changelog.md.
 
-One line:  {"ts", "t", "event", "tool", "agent", "toolUseId", "session", "in": {...shortened...}, "out": "...shortened...", "failed": bool}
+One line:  {"ts", "t", "event", "tool", "agent", "agentId", "toolUseId", "session", "in": {...shortened...}, "out": "...shortened...",
+"failed": bool}. `agent` is "manager" or the subagent's type, and `agentId` (subagents only) tells two calls of the same agent apart.
+The subagents log their calls too: each run agent's file declares this hook for its own calls (Claude Code), and under Copilot CLI the
+session's hooks see every agent's calls. Its reasoning is in that agent's transcript.
 `t` is the same instant as `ts` in epoch seconds with milliseconds (`run_metrics.py` reads it). The first call of each session also adds a
 line to <run>/transcripts.jsonl naming that session's transcript.
 `in` keeps every string argument up to LIMIT characters; a longer one (the Model API code of an apply, a packet) is replaced by
@@ -21,6 +24,19 @@ run) it writes nothing, and any error goes to stderr with exit 0.
 """
 import hashlib, json, os, re, sys, time
 from pathlib import Path
+
+def append_line(path, text):
+    """Append one line under an exclusive lock on <path>.lock (file_lock.py). The manager and its subagents run this hook at the same
+    moment, and an append is not atomic on every platform (on Windows the C runtime seeks to the end, then writes): two writers
+    can overwrite each other and lose a row. A lock that cannot be taken within about 10 seconds falls back to a plain append (the
+    hook never fails). The .lock file stays: removing it while another writer waits on it would let two writers in at once."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import file_lock
+    data = (text.rstrip("\n") + "\n").encode("utf-8")
+    with file_lock.locked(path):
+        with open(path, "ab") as f:
+            f.write(data)
+
 
 LIMIT = 400          # characters of a string argument kept whole
 OUT_LIMIT = 500      # characters of the result kept
@@ -90,6 +106,20 @@ def register_transcript(run, evt, t):
         pass
 
 
+
+def _subagent_scope(evt):
+    """(run folder, module.json content) for a subagent's own tool call that carries its own session id (GitHub Copilot CLI,
+    runtime.py): it belongs to the run when the run recorded the launch of that agent id (returns/launch-<id>.json). An event of any
+    other session stays out."""
+    aid = evt.get("agent_id") if isinstance(evt, dict) else None
+    if not isinstance(aid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", aid):
+        return None
+    from run_scope import foreign_run
+    scope = foreign_run(evt)
+    if scope is None or not (scope[0] / "returns" / f"launch-{aid}.json").is_file():
+        return None
+    return scope
+
 def main():
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import runtime
@@ -103,7 +133,7 @@ def main():
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from run_scope import run_scope
     import run_paths
-    scope = run_scope(evt)
+    scope = run_scope(evt) or _subagent_scope(evt)
     if scope is None:
         return
     run = scope[0]
@@ -120,12 +150,16 @@ def main():
         secrets = sorted({*secrets, kept}, key=len, reverse=True)
     event = str(evt.get("hook_event_name", ""))
     line = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "event": event, "tool": str(evt.get("tool_name", "")),
-            "agent": str(evt.get("agent_type") or evt.get("agent_id") or "manager"), "toolUseId": evt.get("tool_use_id"),
+            "agent": str(evt.get("agent_type") or evt.get("agent_id") or "manager"),
+            **({"agentId": str(evt["agent_id"])} if evt.get("agent_id") else {}), "toolUseId": evt.get("tool_use_id"),
             "session": evt.get("session_id"), "in": short(evt.get("tool_input", {}), secrets), "out": result_text(evt, secrets),
             "failed": event == "PostToolUseFailure"}
     cmd = (evt.get("tool_input") or {}).get("command") if isinstance(evt.get("tool_input"), dict) else None
     if line["tool"] == "Bash" and isinstance(cmd, str):
-        subs = re.findall(r"(?:t2r_tools|run_control)\s+([a-z][a-z-]*)", cmd)
+        # `T="bash <skill>/scripts/hook.sh t2r_tools"; $T gen-enum` (tools.md) names the subcommand through $T: counted when the
+        # same command defines T as the t2r_tools launcher (shell variables do not outlive a Bash call)
+        via_t = r"|\$\{?T\}?" if re.search(r"(?<![\w$])T=[\"']?[^\n;&]*t2r_tools", cmd) else ""
+        subs = re.findall(r"(?:t2r_tools|run_control" + via_t + r")\s+([a-z][a-z-]*)", cmd)
         if subs:
             line["t2r"] = subs  # kept whole: a long command is shortened above, and run_metrics needs the subcommand
     if line["tool"] == "AskUserQuestion":
@@ -137,8 +171,7 @@ def main():
     if not log.exists() and evt.get("transcript_path"):
         line["transcript"] = str(evt["transcript_path"])  # said once, on the first line
     register_transcript(run, evt, line["t"])
-    with open(log, "a", encoding="utf-8") as f:
-        f.write(json.dumps(line, ensure_ascii=False) + "\n")
+    append_line(log, json.dumps(line, ensure_ascii=False))
     if line["agent"] == "manager":
         metrics_line(run, line)
 

@@ -393,6 +393,41 @@ class RuntimeScope(unittest.TestCase):
         self.assertEqual(self.scope({"units": [], "applies": []})[1]["mode"], "behaviour")     # nothing changed: nothing to retest
 
 
+class RuntimeScopeReach(unittest.TestCase):
+    """A changed screen is re-tested with the screens that open it themselves, not with every screen that places a menu linking to it,
+    and never because another screen shows its name as text."""
+
+    def test_a_label_or_a_menu_link_does_not_reach_a_changed_screen(self):
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t)
+            dumps = {
+                "Menu": ("block", "### Menu\nWIDGETS\n  Link Menu_Projects onclick=Projects args= ext=\n    Text text=\"Projects\" class= ext=\n"),
+                "Layout": ("block", "### Layout\nWIDGETS\n  WebBlockInstance  src=Menu args=\n"),
+                "Customers": ("screen", "### Customers\nWIDGETS\n  WebBlockInstance Layout src=Layout args=\n"),
+                "Dashboard": ("screen", "### Dashboard\nWIDGETS\n  WebBlockInstance Layout src=Layout args=\n  Text text=\"Projects\" class= ext=\n"),
+                "Tasks": ("screen", "### Tasks\nWIDGETS\n  Link Open onclick=Projects args= ext=\n"),
+                "Projects": ("screen", "### Projects\nWIDGETS\n  WebBlockInstance Layout src=Layout args=\n"),
+            }
+            paths = {}
+            for n, (kind, text) in dumps.items():
+                (t / f"{n}.txt").write_text(text, encoding="utf-8")
+                paths[n] = {"kind": kind, "path": str(t / f"{n}.txt")}
+            files = {"units.json": {"units": list(dumps)}, "screens.json": ["Customers", "Dashboard", "Tasks", "Projects"],
+                     "paths.json": paths, "changed.json": {"units": ["Projects"], "applies": [{"apply": 17, "reasons": [], "styleOnly": False}]}}
+            for n, v in files.items():
+                (t / n).write_text(json.dumps(v), encoding="utf-8")
+            (t / "dumps").mkdir()
+            c, r = tool(t, "runtime-scope", "--units", t / "units.json", "--screens", t / "screens.json", "--changed", t / "changed.json",
+                        "--dumps", t / "dumps", "--paths", t / "paths.json")
+            self.assertEqual((c, r["screens"]), (0, ["Tasks", "Projects"]))   # Tasks opens it itself; the menu's link and the label do not count
+            files["changed.json"] = {"units": ["Menu"], "applies": [{"apply": 18, "reasons": [], "styleOnly": False}]}
+            (t / "changed.json").write_text(json.dumps(files["changed.json"]))
+            c, r = tool(t, "runtime-scope", "--units", t / "units.json", "--screens", t / "screens.json", "--changed", t / "changed.json",
+                        "--dumps", t / "dumps", "--paths", t / "paths.json")
+            # a changed block still reaches every screen placing it, and a screen that opens one of those itself (a popup opens inside it)
+            self.assertEqual(r["screens"], ["Customers", "Dashboard", "Tasks", "Projects"])
+
+
 class ApplySummary(unittest.TestCase):
     def setUp(self):
         self._t = tempfile.TemporaryDirectory()

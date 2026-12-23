@@ -9,7 +9,7 @@
 // the pair T2R_TEST_USER_<ROLE> / T2R_TEST_PASSWORD_<ROLE> instead (ROLE upper-cased, other characters -> _). They are read from
 // the environment only, never from a file. The browser is always visible. With no account and a sign-in form, the user signs in by
 // hand in that window: the driver waits for it (T2R_LOGIN_WAIT seconds, default 300), then goes on. Nothing here ever signs out.
-// T2R_CHECKS=<file>: the tester's checks. The file exports `async ({ check, page, ctx, changing, results, APP, ORIGIN, BASE, OUT, redact, go, settle, screen }) => { ... }`
+// T2R_CHECKS=<file>: the tester's checks. The file exports `async ({ check, page, ctx, changing, results, APP, ORIGIN, BASE, OUT, redact, go, settle, screen, observe }) => { ... }`
 // and runs once, after the sign-in, so nobody edits a copy of this script. T2R_ONLY=<name prefix>[,<name prefix>]: a re-check: only the
 // behaviors whose name starts with one of them run (root loads and login always do), and results.json carries `only`, which check-runtime
 // does not take as a pass's verdict. <T2R_OUT>/progress.log gets one line when the run starts and one per behavior.
@@ -37,8 +37,9 @@
 //
 // Which hosts it will drive: localhost, plus
 //   - the host of the URL the user gave in the request: `t2r_tools app-url --url` checks it against the prompts the user
-//     typed and saves it in the current run folder's runtime-target.json (<CLAUDE_PROJECT_DIR>/t2r-runs/current.json names it);
-//   - the hosts the user listed once in ~/.claude/t2r-runtime.json:
+//     typed and saves it in the current run folder's runtime-target.json (<project>/t2r-runs/current.json names it; the project folder
+//     is T2R_PROJECT_DIR, else the agent runtime's own project variable);
+//   - the hosts the user listed once in ~/.t2r/runtime.json:
 //       {"appBaseUrl": "https://dev.example.com", "allowedHosts": ["dev.example.com"]}
 // The file guard keeps the manager from writing either file, so the agent cannot widen the list. Pages on those hosts may also load
 // fonts and stylesheets (GET, https) from a font host: Google Fonts, plus the user's `assetHosts` in the same file (assetOk).
@@ -74,13 +75,13 @@
 //  - It does NOT contain an injected tester. The tester runs this file from its own scratch folder with a shell, so it
 //    can edit a copy, print its environment or call any host. Use a low-privilege dev test account whose password
 //    is not used anywhere else.
-//  - ~/.claude/t2r-runtime.json is written by the USER; the manager and the tester never write it.
+//  - ~/.t2r/runtime.json is written by the USER; the manager and the tester never write it.
 const fs = require("fs");
 const crypto = require("crypto");
 const OUT = process.env.T2R_OUT;                          // where results.json and screenshots go
 const APP = process.env.APP_URL || "http://localhost/<ModuleName>/";
 if (!OUT && require.main === module) { console.error("T2R_OUT is not set"); process.exit(1); }
-const results = { behaviors: [], consoleErrors: [], scriptUrls: [], sensitiveKeys: [], dataResponses: 0, dataRequests: 0, abortedRequests: [] };
+const results = { behaviors: [], consoleErrors: [], failedResponses: [], scriptUrls: [], sensitiveKeys: [], dataResponses: 0, dataRequests: 0, abortedRequests: [] };
 const ONLY = (process.env.T2R_ONLY || "").split(",").map(x => x.trim()).filter(Boolean);
 if (ONLY.length) results.only = ONLY;
 // T2R_PASS_MODE=visual: a pass after style-only changes (runtime-scope prints mode "visual"): the checks only open the scoped screens and
@@ -154,7 +155,7 @@ const LOCAL_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
 function loadAllowedHosts() {
   const hosts = new Set();
   try {
-    const c = JSON.parse(fs.readFileSync(require("path").join(require("os").homedir(), ".claude", "t2r-runtime.json"), "utf8"));
+    const c = JSON.parse(fs.readFileSync(runtimeConfigPath(), "utf8"));
     if (c && typeof c === "object") {
       if (typeof c.appBaseUrl === "string") { try { hosts.add(new URL(c.appBaseUrl).hostname.toLowerCase()); } catch { /* ignore */ } }
       for (const h of Array.isArray(c.allowedHosts) ? c.allowedHosts : []) if (typeof h === "string" && h.trim()) hosts.add(h.trim().toLowerCase());
@@ -188,14 +189,14 @@ function readTarget() {
 }
 const ALLOWED_HOSTS = loadAllowedHosts();
 // Fonts and stylesheets a page loads from a font host: a GET over https whose resource type is stylesheet or font, from Google Fonts
-// (the host a theme's Font setting imports from) or a host the user lists in ~/.claude/t2r-runtime.json `assetHosts`. Blocking them
-// failed the theme's font @import in the test browser only, and a real run then rewrote the theme's font to suit the test. Nothing
+// (the host a theme's Font setting imports from) or a host the user lists in ~/.t2r/runtime.json `assetHosts`. Blocking them
+// fails the theme's font @import in the test browser only, and invites rewriting the theme's font to suit the test. Nothing
 // else from another host loads: no script, no XHR, no image, no write.
 const DEFAULT_ASSET_HOSTS = ["fonts.googleapis.com", "fonts.gstatic.com"];
 function loadAssetHosts() {
   const hosts = new Set(DEFAULT_ASSET_HOSTS);
   try {
-    const c = JSON.parse(fs.readFileSync(require("path").join(require("os").homedir(), ".claude", "t2r-runtime.json"), "utf8"));
+    const c = JSON.parse(fs.readFileSync(runtimeConfigPath(), "utf8"));
     for (const h of c && Array.isArray(c.assetHosts) ? c.assetHosts : []) if (typeof h === "string" && h.trim()) hosts.add(h.trim().toLowerCase());
   } catch { /* no config */ }
   return hosts;
@@ -229,9 +230,21 @@ const redact = (s, min = 1) => {
 // value shorter than 4 characters is left (it would blank ordinary text: the strings that can carry it are redacted where made)
 const redactJSON = obj => JSON.stringify(obj, (k, v) => (typeof v === "string" ? redact(v, 4) : v), 2);
 const save = () => fs.writeFileSync(`${OUT}/results.json`, redactJSON(results));
+// The tester's return, in the one shape the roster defines, written from results.json so it always matches it (a hand-written
+// perBehavior once missed behaviors and check-runtime refused the pass): the tester returns the content of <T2R_OUT>/return.json.
+function writeReturn() {
+  const path = require("path");
+  const ret = { resultsPath: path.resolve(`${OUT}/results.json`).replace(/\\/g, "/"),
+                perBehavior: results.behaviors.filter(b => typeof b.pass === "boolean")
+                  .map(b => ({ name: b.name, pass: b.pass, ...(!b.pass && b.observed !== undefined && { observed: b.observed }) })) };
+  const vd = `${OUT}/visual/visual-diff.json`;
+  if (fs.existsSync(vd)) ret.visualDiffPath = path.resolve(vd).replace(/\\/g, "/");
+  fs.writeFileSync(`${OUT}/return.json`, JSON.stringify(ret, null, 1));
+}
 function finish() {
   try {
     save();
+    writeReturn();
     console.log(crypto.createHash("sha256").update(fs.readFileSync(`${OUT}/results.json`)).digest("hex"));
   } catch (e) {
     console.error("cannot write results.json: " + redact(e));
@@ -363,7 +376,10 @@ async function main() {
   const remote = !LOCAL_HOSTS.includes(url.hostname);
   if (remote && !ALLOWED_HOSTS.has(url.hostname.toLowerCase())) {
     results.blocked = `refusing non-local host ${url.hostname}: the user did not give it in the request (t2r_tools app-url --url) ` +
-      "and it is not in ~/.claude/t2r-runtime.json (appBaseUrl or allowedHosts)";
+      "and it is not in ~/.t2r/runtime.json (appBaseUrl or allowedHosts)" +
+      (projectDir() !== "." ? "" :
+        `. T2R_PROJECT_DIR is not set, so the run folder (${projectDir()}/t2r-runs/current.json) was not found: run again with ` +
+        "T2R_PROJECT_DIR=<the project folder, the one holding t2r-runs> on the command");
     return;
   }
   const ORIGIN = url.origin;
@@ -389,7 +405,15 @@ async function main() {
     const text = m.text();
     return abortedSet.has(loc) || [...abortedSet].some(u => text.includes(u));
   };
-  page.on("console", m => { if (m.type() === "error" && !ownAbort(m)) results.consoleErrors.push(redact(m.text())); });
+  // Chromium's text for a resource that failed to load ("Failed to load resource: ... 404") names no file: the URL is only in the
+  // message's location, so it is added (without its query) when the text does not already carry it. Without it, a missing font was
+  // taken for a validation error in one run and for a driver abort in the next.
+  const bare = u => String(u || "").split(/[?#]/)[0];
+  const withUrl = m => {
+    const text = m.text(), loc = bare((typeof m.location === "function" && m.location() && m.location().url) || "");
+    return loc && !text.includes(loc) ? `${text} [${loc}]` : text;
+  };
+  page.on("console", m => { if (m.type() === "error" && !ownAbort(m)) results.consoleErrors.push(redact(withUrl(m))); });
   page.on("pageerror", e => results.consoleErrors.push(redact(e)));
   let externalNav = null;                                  // origin the app tried to navigate the page to (an identity provider)
   const outward = r => { try { const u = new URL(r.url()); if (u.origin !== ORIGIN && !["data:", "about:"].includes(u.protocol)) externalNav = u.origin; } catch { /* ignore */ } };
@@ -400,13 +424,24 @@ async function main() {
     if (r.resourceType() === "script") results.scriptUrls.push(r.url());
     if (/\/screenservices\//i.test(r.url()) && r.url().startsWith(ORIGIN)) results.dataRequests++;
   });
-  page.on("response", async r => {                         // screen data requests (aggregates, data actions)
+  page.on("response", async r => {
+    // every response that failed (status 400 or more), so a console error has the request behind it: method, status, URL without query
+    const status = typeof r.status === "function" ? r.status() : 0;
+    if (status >= 400 && results.failedResponses.length < 50) {
+      const method = (() => { try { return r.request().method(); } catch { return ""; } })();
+      results.failedResponses.push({ status, ...(method && { method }), url: redact(bare(r.url())).slice(0, 200) });
+    }
+    // screen data requests (aggregates, data actions)
     if (!/\/screenservices\//i.test(r.url()) || !r.url().startsWith(ORIGIN)) return;
     try { scan(await r.json(), r.url()); results.dataResponses++; } catch { /* not JSON */ }
   });
   // A check passes only when its function returns exactly true. In readonly mode the extra Save/Create/Delete checks are
   // recorded as skipped with a reason, which check-runtime lists as "not run".
   let lastError = "";
+  // observe(value): what the running check saw (a count, a text, a state), recorded with it as `observed`, so a failure says what the
+  // page showed and the manager does not have to guess it from the screenshot. The last call in a check wins.
+  let observed = null;
+  const observe = v => { observed = typeof v === "string" ? v : (() => { try { return JSON.stringify(v); } catch { return String(v); } })(); };
   async function check(name, fn, opts = {}) {
     if (!wanted(name)) return undefined;
     if (DATA_MODE === "readonly" && (opts.mutating || isMutating(name))) {
@@ -415,12 +450,17 @@ async function main() {
     }
     let pass = false, error;
     const c0 = results.consoleErrors.length;               // the console errors logged while this check ran are its own: check-runtime
+    const f0 = results.failedResponses.length;
+    observed = null;
     try { pass = (await fn()) === true; } catch (e) { error = redact(e); }   // keys them console:<Screen>, apart from the check's pass
     lastError = error || "";
     const screenshot = `${OUT}/${name.replace(/\W+/g, "_")}.png`;
     try { await page.screenshot({ path: screenshot }); } catch (e) { error = (error ? error + "; " : "") + "screenshot failed: " + redact(e); }
     const consoleSeen = results.consoleErrors.slice(c0, c0 + 20);
-    results.behaviors.push({ name, pass, screenshot, ...(error && { error }), ...(consoleSeen.length && { console: consoleSeen }) });
+    const failedSeen = results.failedResponses.slice(f0, f0 + 10);
+    results.behaviors.push({ name, pass, screenshot, ...(error && { error }), ...(consoleSeen.length && { console: consoleSeen }),
+                             ...(failedSeen.length && { failedResponses: failedSeen }),
+                             ...(observed !== null && { observed: redact(observed).slice(0, 300) }) });
     progress(`${name} ${pass ? "pass" : "FAIL"}`);
     save();
     return pass;
@@ -445,7 +485,7 @@ async function main() {
     if (externalNav) return idp();
     try { await pw().waitFor({ state: "visible", timeout: 8000 }); } catch { /* no form: already signed in, or not a login page */ }
     if (externalNav) return idp();
-    if (!(await pw().count()) && PERMISSION_PATH.test(rel())) {   // seen in a real run: an anonymous first load now and then ends on a blank NoPermission page instead of Login; look again once, and say so
+    if (!(await pw().count()) && PERMISSION_PATH.test(rel())) {   // an anonymous first load can end on a blank NoPermission page instead of Login; look again once, and say so
       results.rootNoPermissionRetried = true;
       await page.goto(APP, { waitUntil: "load" }).catch(() => {});
       await settlePage(page);
@@ -570,7 +610,7 @@ async function main() {
   else if (process.env.T2R_CHECKS) {
     try {
       const mod = require(require("path").resolve(process.env.T2R_CHECKS));
-      await (typeof mod === "function" ? mod : mod.default)({ check, page, ctx, changing, results, APP, ORIGIN, BASE, OUT, redact, go, settle, screen });
+      await (typeof mod === "function" ? mod : mod.default)({ check, page, ctx, changing, results, APP, ORIGIN, BASE, OUT, redact, go, settle, screen, observe });
       results.sleeps = { ms: slept.ms, long: slept.long };
     } catch (e) { results.behaviors.push({ name: "checks file", pass: false, error: redact(e && e.message || e).slice(0, 300) }); progress("checks file FAIL"); save(); }
   }
@@ -617,8 +657,7 @@ async function waitForManualSignIn(page, isSignedOut, label) {
 }
 
 // How long one sign-in may take: the server call (a Reactive Login screen calls User_Login before it redirects) and then the start page.
-// Seen in a real run: on a remote environment that took longer than the 300 ms of quiet the driver used to wait, so a sign-in that was
-// still under way was judged failed. A rejected sign-in does not wait this long: it ends when its requests are answered (below).
+// On a remote environment that can take longer than a short quiet period, and a sign-in still under way must not be judged failed. A rejected sign-in does not wait this long: it ends when its requests are answered (below).
 const SIGN_IN_MS = 20000;
 
 // Runs `act` (Enter, or a click on the sign-in button) and waits for what it started: until the password field is gone, or until every
@@ -677,7 +716,7 @@ const OVERLAP_MIN = 0.2;                                   // share of a label's
 // height by more than max(heightPx, ratio × the Traditional height); a font size when it is off by more than fontPx. A gap between two
 // neighbouring elements differs when it is off by more than max(gapPx, ratio × the Traditional gap); two elements that line up in
 // Traditional (left edges, or middles in a row) are out of line when they are more than alignPx apart in Reactive. A screenshot pair
-// looks different when more than lookShare of its cells differ (lookScore). The user can set any of them in ~/.claude/t2r-runtime.json
+// looks different when more than lookShare of its cells differ (lookScore). The user can set any of them in ~/.t2r/runtime.json
 // as "visualTolerance": {...}; a value that is not a number in range keeps the default.
 const TOLERANCE_DEFAULT = Object.freeze({ widthPx: 16, heightPx: 8, ratio: 0.25, fontPx: 1, gapPx: 12, alignPx: 6, lookShare: 0.04, popupPx: 40 });
 const TOLERANCE_RANGE = { widthPx: [0, 400], heightPx: [0, 400], ratio: [0, 1], fontPx: [0, 20], gapPx: [0, 200], alignPx: [0, 200], lookShare: [0, 1],
@@ -689,8 +728,15 @@ function loadTolerance(cfg) {
     if (typeof given[k] === "number" && Number.isFinite(given[k]) && given[k] >= lo && given[k] <= hi) t[k] = given[k];
   return Object.freeze(t);
 }
+// The user's settings file: ~/.t2r/runtime.json whatever agent runs the skill, else ~/.claude/t2r-runtime.json, where it used to be
+// (run_paths.runtime_config).
+function runtimeConfigPath() {
+  const path = require("path"), home = require("os").homedir();
+  const neu = path.join(home, ".t2r", "runtime.json"), old = path.join(home, ".claude", "t2r-runtime.json");
+  return !fs.existsSync(neu) && fs.existsSync(old) ? old : neu;
+}
 function readRuntimeConfig() {
-  try { return JSON.parse(fs.readFileSync(require("path").join(require("os").homedir(), ".claude", "t2r-runtime.json"), "utf8")); }
+  try { return JSON.parse(fs.readFileSync(runtimeConfigPath(), "utf8")); }
   catch { return null; }
 }
 const TOLERANCE = loadTolerance(readRuntimeConfig());
@@ -819,7 +865,7 @@ function layoutMode(snap) {
   return { menuToggle: !!snap.menuToggleVisible, navLinks: snap.navLinks || 0, device: (body.match(DEVICE) || [""])[0].toLowerCase(),
            size: (body.match(SIZE_CLASS) || [""])[0].toLowerCase(), detected: DETECTED.test(body) };
 }
-// Spacing and alignment, which no size check sees (seen in a real run: gutters and a label column off on a form, and nothing flagged).
+// Spacing and alignment, which no size check sees (gutters or a label column off on a form would otherwise go unflagged).
 // Each matched element is compared with its nearest matched neighbour below it in the same column and to its right in the same row,
 // in Traditional; the same pair is then measured in Reactive. Relative positions only: a whole page shifted by a taller header moves
 // both elements and flags nothing. `alignment`: lined up in Traditional (left edges in a column, middles in a row, within 2 px), more
@@ -964,7 +1010,7 @@ function pageSnapshot({ max, msg }) {
     const r = el.getBoundingClientRect(), c = getComputedStyle(el);
     const field = ["input", "select", "textarea"].includes(tag);
     // A radio button or check box carries the text of its label: a Reactive radio group renames its inputs, so the widget id and name
-    // do not match the Traditional ones (seen in a real run: every radio of a form flagged "missing" while they were all there).
+    // do not match the Traditional ones (otherwise every radio of a form can be flagged "missing" while they are all there).
     const choice = tag === "input" && /^(radio|checkbox)$/i.test(el.type || "");
     const own = choice ? ((el.labels && el.labels[0] && el.labels[0].innerText) || (el.closest("label") && el.closest("label").innerText)
                           || (el.nextElementSibling && el.nextElementSibling.innerText) || "") : "";
@@ -983,7 +1029,7 @@ function pageSnapshot({ max, msg }) {
            dialogs: dialogs.length, dialog: dialogRect(dialogs),
            iframes: [...document.querySelectorAll("iframe")].filter(isShown).length, elements: out, messages: pageMessages(msg, isShown) };
   // the largest dialog shown: where a popup sits and how big it is (a popup opened at the top of the page, or a third of its size, is no
-  // match for a centred one, and no element check sees it: seen in a real run)
+  // match for a centred one, and no element check sees it)
   function dialogRect(list) {
     const rs = list.map(el => el.getBoundingClientRect()).sort((a, b) => b.width * b.height - a.width * a.height);
     return rs.length ? { x: Math.round(rs[0].x), y: Math.round(rs[0].y), w: Math.round(rs[0].width), h: Math.round(rs[0].height),
@@ -1189,7 +1235,7 @@ function reactiveRouteOk(origin, url) {
   try { const p = new URL(url); return p.origin === origin || p.protocol === "data:" || p.protocol === "about:"; } catch { return false; }
 }
 // A screen captured signed out: the brief (visual-screens) marks a sign-in screen `signedOut`, because a browser that signed in is sent on
-// from it to the start page (seen in a real run: the "Login" capture showed the Dashboard on both sides, so the form was never compared).
+// from it to the start page (otherwise the "Login" capture shows the start page on both sides, and the form is never compared).
 const signedOut = spec => !!(spec && spec.signedOut === true);
 const VERB_RX = new RegExp(`\\b(${VERBS})\\b`, "i");
 const fileName = s => String(s).replace(/\W+/g, "_").slice(0, 60);
@@ -1274,13 +1320,23 @@ async function captureSide(page, url, spec, vp, dir, side, idleOnly = false, see
       await load();
       const before = await snap();
       const loc = what.startsWith("css=") ? page.locator(what.slice(4)).first() : page.getByText(what, { exact: true }).first();
-      await loc.click({ timeout: 5000 });
+      // An opener another element covers (a fixed header over a link, in both apps) times out on a real click: the capture then
+      // failed in one pass and not the next, and the run stopped on a "reappearing" defect that was only the click. Dispatch the
+      // click to the element itself instead, and say so in the capture.
+      let clickedBy = "pointer";
+      try { await loc.click({ timeout: 5000 }); }
+      catch (e) {
+        if (!(await loc.count().catch(() => 0))) throw e;          // no such element: the selector is wrong, keep the error
+        await loc.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => {});
+        await loc.dispatchEvent("click", {}, { timeout: 3000 });
+        clickedBy = "dispatch";
+      }
       await settlePage(page, 300, 2500);
       await framesLoaded(page);                            // a popup's iframe still showing "loading" is no capture of the popup
       const after = await snap();
       const sameUrl = after.url.split("#")[0] === before.url.split("#")[0];
       const openedAs = sameUrl && (after.dialogs > before.dialogs || after.iframes > before.iframes) ? "popup" : sameUrl ? "none" : "page";
-      states[`open:${what}`] = { ...after, openedAs, screenshot: await shot(`open-${what}`) };
+      states[`open:${what}`] = { ...after, openedAs, clickedBy, screenshot: await shot(`open-${what}`) };
     } catch (e) { states[`open:${what}`] = { error: redact(e && e.message || e).slice(0, 200) }; }
   }
   // required-field validation: the primary button next to empty required inputs, with every write aborted
@@ -1340,7 +1396,7 @@ function attemptsFile() {
   return `${projectDir()}/t2r-runs/failed-login.json`;
 }
 function projectDir() {
-  return process.env.CLAUDE_PROJECT_DIR || process.env.COPILOT_PROJECT_DIR || ".";
+  return process.env.T2R_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || process.env.COPILOT_PROJECT_DIR || ".";
 }
 // The run folder the session works on: <project>/t2r-runs/<folder>/run, the folder t2r-runs/current.json names (run_paths.py).
 function currentRunDir() {
@@ -1444,7 +1500,7 @@ async function visualPass(chromium, rctx, ORIGIN, BASE) {
   let turl;
   try { turl = new URL(tu); } catch { return writeVisual({ blocked: `the Traditional URL is not valid: ${tu}` }); }
   if (!LOCAL_HOSTS.includes(turl.hostname) && !ALLOWED_HOSTS.has(turl.hostname.toLowerCase()))
-    return writeVisual({ blocked: `refusing non-local Traditional host ${turl.hostname}: it is allowed the same way as APP_URL's (the request, or ~/.claude/t2r-runtime.json)` });
+    return writeVisual({ blocked: `refusing non-local Traditional host ${turl.hostname}: it is allowed the same way as APP_URL's (the request, or ~/.t2r/runtime.json)` });
   let screens;
   try { screens = JSON.parse(fs.readFileSync(process.env.T2R_VISUAL_SCREENS, "utf8")); } catch { screens = null; }
   if (!Array.isArray(screens)) return writeVisual({ blocked: "T2R_VISUAL_SCREENS does not name a JSON list of screens" });
@@ -1467,6 +1523,17 @@ async function visualPass(chromium, rctx, ORIGIN, BASE) {
       ok = traditionalRouteOk(turl, route.request().url()) || assetOk(route.request());
       return ok ? route.continue() : route.abort();
     });
+    // The Traditional app's own failed requests (status 400 or more): check-runtime calls a Reactive console error for the same
+    // module-relative path inherited from the Traditional app (a font both apps lack), not a defect of the conversion
+    out.traditionalFailedResponses = [];
+    try {
+      tctx.on("response", r => {
+        const s = typeof r.status === "function" ? r.status() : 0;
+        if (s >= 400 && out.traditionalFailedResponses.length < 50) {
+          out.traditionalFailedResponses.push({ status: s, url: redact(String(r.url() || "").split(/[?#]/)[0]).slice(0, 200) });
+        }
+      });
+    } catch { /* ignore */ }
     const tpage = tctx.pages()[0] ?? await tctx.newPage(), rpage = await rctx.newPage();
     if (TRY_CSS) { await rpage.addInitScript(injectCss, TRY_CSS); out.trialCss = results.trialCss; }
     // a sign-in screen is captured signed out (spec.signedOut), in a fresh pair of contexts with the same origin locks: never signed in
@@ -1486,8 +1553,8 @@ async function visualPass(chromium, rctx, ORIGIN, BASE) {
     await scratch.route("**/*", route => /^(data|about):/.test(route.request().url()) ? route.continue() : route.abort());
     const ts = await signInPage(tpage, tbase, "the Traditional app");
     if (ts.why) return writeVisual({ ...out, blocked: `the Traditional ${ts.why}` });
-    // The Reactive context is the checks' own: a check that signed out left it signed out, and every capture was the sign-in page (seen
-    // in a real run). It is signed in again here, and a capture that still lands on the sign-in page is signed in and taken once more.
+    // The Reactive context is the checks' own: a check that signed out can leave it signed out, so that every capture is the sign-in
+    // page. It is signed in again here, and a capture that still lands on the sign-in page is signed in and taken once more.
     const rs = await signInPage(rpage, rbase, "the Reactive app");
     if (rs.why) return writeVisual({ ...out, blocked: `the Reactive ${rs.why}` });
     if (rs.signedIn) out.reactiveSignedInAgain = true;

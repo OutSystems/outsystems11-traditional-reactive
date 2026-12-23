@@ -14,7 +14,9 @@ Inputs, all in the run folder:
   changelog.md      when report.json has no `decisions`, the tool fills them with the change log's `unattended:` lines, in order.
 It also writes the run's documents (migration/, run_docs.py) whatever the outcome.
 The look is reference/templates/report-template.html. Every value is HTML-escaped; the Markdown puts instruction-like module text in a code
-block. Exit 0 and a JSON summary, or exit 2 with the problems found in report.json (nothing is written then).
+block. Exit 0 and a JSON summary, or exit 2 with the problems found in report.json (nothing is written then). Besides the shapes, it
+refuses what the run's own records contradict (validate_run): a unit marked `ok` that an apply changed or that lists changes, and a
+complete verdict while the change log parks an item for the user (`needs-user:`) or marks a unit `not done:`.
 """
 import html
 import json
@@ -173,6 +175,116 @@ def validate(rep):
     for j, a in enumerate(rep.get("attention") or []):
         if not isinstance(a, dict) or not one_of(a.get("sev"), SEVS) or not str(a.get("title") or "").strip() or not str(a.get("why") or "").strip():
             bad.append(f'attention[{j}] needs sev ({", ".join(SEVS)}), title and why')
+    return bad
+
+
+def _key_of(text):
+    """The key or unit a tagged change-log line is about: the text before its em dash (or ` -- ` / ` - `)."""
+    return re.split(r"\s+(?:\u2014|-{1,2})\s+", str(text), maxsplit=1)[0].strip()
+
+
+def open_needs_user(run):
+    """The keys and units the change log parks for the user (`needs-user:`) that are still open: not closed by a later `fixed:`,
+    `contested:` or `user-accepted:` line for the same key, and, for a ledger key (one with `|` or `:`), still in the ledger's newest
+    entry. SKILL.md: such an item means the run cannot be complete."""
+    try:
+        import run_docs
+        tags = run_docs.tagged(run)
+    except Exception:
+        return []
+    found = {}
+    for tag, text in tags:
+        key = _key_of(text)
+        if not key:
+            continue
+        if tag == "needs-user":
+            found[key.lower()] = key
+        elif tag in ("fixed", "contested", "user-accepted"):
+            found.pop(key.lower(), None)
+    try:
+        import merge_gate
+        hist = merge_gate.ledger_history(Path(run)) or []
+    except Exception:
+        hist = []
+    newest = next((h for h in reversed(hist) if isinstance(h, list)), None)
+    in_ledger = {k.lower() for k in newest or [] if isinstance(k, str)}
+    return [k for low, k in found.items() if not (newest is not None and ("|" in k or ":" in k) and low not in in_ledger)]
+
+
+def not_done(run):
+    """The units the change log marks `not done: <reason>` (SKILL.md § 0.5: no route left; the run cannot be complete)."""
+    try:
+        import run_docs
+        found = {}
+        for tag, t in run_docs.tagged(run):   # in change-log order: a later closing line for the unit clears an earlier `not done`
+            key = _key_of(t)
+            if tag == "not done":
+                found[key.lower()] = key
+            elif tag in ("fixed", "contested", "user-accepted"):
+                found.pop(key.lower(), None)
+        return list(found.values())
+    except Exception:
+        return []
+
+
+def changed_by_applies(run):
+    """{unit name: [apply numbers]} for every saving apply of the run that changed a unit of units.json, by the merge gate's own rule
+    (merge_gate.classify_file: a precise apply changes the units it reaches by name, a wide one the units it names in literals; a
+    fast-path apply, CSS or widgets only, changes no unit the audit reads and is not counted here). {} when the run has no applies or
+    the records cannot be read."""
+    run = Path(run)
+    applies = run / "applies"
+    try:
+        units = json.loads((run / "units.json").read_text(encoding="utf-8")).get("units")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    if not applies.is_dir() or not isinstance(units, list):
+        return {}
+    try:
+        import merge_gate
+        from t2r_tools import fastpath, covers, _scan
+    except Exception:
+        return {}
+    out = {}
+    for p in sorted((p for p in applies.glob("*.json") if p.stem.isdigit()), key=lambda p: int(p.stem)):
+        try:
+            vals = list(merge_gate.strings(json.loads(p.read_text(encoding="utf-8"))))
+            kind, touched, _ = merge_gate.classify_file(p, units, fastpath, _scan, covers, vals)
+        except (OSError, ValueError, SystemExit):
+            continue
+        if kind == "fastpath":   # no audit needed, but it still changed how the units it names look
+            touched = {u for u in units if any(f'"{u}"' in v or v == u for v in vals)}
+        for u in (merge_gate.literal_units(vals, units, _scan) if kind == "wide" else touched):
+            out.setdefault(u, []).append(int(p.stem))
+    return out
+
+
+def validate_run(rep, run):
+    """What report.json says that the run's own records contradict (SKILL.md § 9, report-schema.md):
+      - a unit with `status: "ok"` ("No change needed") that lists changes, or that a saving apply of the run changed (changed_by_applies),
+        unless the unit says why that apply left it as it was (`unchangedNote`);
+      - a verdict of complete or complete-with-notes while the change log parks an item for the user (open_needs_user) or marks a unit
+        `not done:` (the run cannot be complete then: not-complete, with the reason in `headline`)."""
+    bad = []
+    changed = changed_by_applies(run)
+    for i, u in enumerate(rep.get("units") or []):
+        if not isinstance(u, dict) or u.get("status") != "ok":
+            continue
+        where = f"units[{i}] ({u.get('name')})"
+        if u.get("changes"):
+            bad.append(f'{where}: status "ok" means nothing changed in it, but it lists {len(u["changes"])} change(s): use fixed, partial or attention')
+        elif u.get("name") in changed and not has_text(u.get("unchangedNote")):
+            nums = ", ".join(str(k) for k in changed[u["name"]][:6])
+            bad.append(f'{where}: status "ok" means nothing changed in it, but apply {nums} changed it (applies/): give it status fixed, '
+                       'partial or attention and list the changes, or, if that apply only looked it up, say so in `unchangedNote`')
+    if rep.get("verdict") in ("complete", "complete-with-notes"):
+        parked, undone = open_needs_user(run), not_done(run)
+        if parked:
+            bad.append(f'verdict {rep["verdict"]!r}: the change log parks {", ".join(parked[:6])} for the user (needs-user:), so the run '
+                       'cannot be complete. Use "not-complete" with the reason in headline, and list each in attention')
+        if undone:
+            bad.append(f'verdict {rep["verdict"]!r}: the change log marks {", ".join(undone[:6])} "not done:", so the run cannot be complete. '
+                       'Use "not-complete" with the reason in headline')
     return bad
 
 
@@ -595,6 +707,8 @@ def render(run):
         problems = validate(rep)
     except (TypeError, AttributeError, KeyError, ValueError) as e:   # a shape validate does not know yet: a problem, not a traceback
         problems = [f"report.json has a field of the wrong shape ({type(e).__name__}: {e})"]
+    if not problems:   # the shapes are right: now what the run's own records contradict
+        problems = validate_run(rep, run)
     if problems:
         return None, problems
     try:

@@ -46,6 +46,54 @@ class DecisionLog(unittest.TestCase):
         self.assertNotIn("transcript", b)                       # said once, on the first line
         self.assertEqual(b["agent"], "t2r-security-analyst")
 
+    def test_writers_at_the_same_moment_lose_no_row(self):
+        # the manager and its subagents append at the same instant; an unlocked append once overwrote a row and left a fragment
+        sys.path.insert(0, str(SCRIPTS))
+        import decision_log
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import decision_log, json\n"
+                "for i in range(60): decision_log.append_line(sys.argv[2], json.dumps({'w': sys.argv[3], 'i': i, 'pad': 'x' * 300}))\n")
+        ps = [subprocess.Popen([sys.executable, "-c", code, str(SCRIPTS), str(self.log), str(w)]) for w in range(6)]
+        for p in ps:
+            self.assertEqual(p.wait(timeout=120), 0)
+        rows = self.lines()                                        # every line parses: none was torn
+        self.assertEqual(len(rows), 360)
+        self.assertEqual({(r["w"], r["i"]) for r in rows}, {(str(w), i) for w in range(6) for i in range(60)})
+        decision_log.append_line(self.log, "{}")
+        self.assertTrue(self.log.read_bytes().endswith(b"}\n"))
+
+    def test_a_subagent_call_is_logged_with_its_type_and_id(self):
+        # each run agent's file declares this hook, so its calls are logged under its own name, and two calls of one agent are told apart
+        for aid in ("a1", "a2"):
+            run(LOG, self.root, {"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": "u" + aid, "session_id": "s",
+                                 "agent_type": "t2r-runtime-tester", "agent_id": aid, "tool_input": {"command": "node drive.js"}})
+        rows = self.lines()
+        self.assertEqual([(r["agent"], r["agentId"]) for r in rows], [("t2r-runtime-tester", "a1"), ("t2r-runtime-tester", "a2")])
+        run(LOG, self.root, {"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}})
+        self.assertNotIn("agentId", self.lines()[-1])                  # the manager's own call
+        self.assertFalse((self.run_ / "milestones.jsonl").exists())    # a subagent's call never closes a metrics stage
+
+    def test_a_subagent_call_under_its_own_session_is_logged_when_the_run_launched_it(self):
+        # GitHub Copilot CLI sends a subagent's own tool calls with the subagent's session id (runtime.py)
+        (self.run_ / "module.json").write_text(json.dumps({"key": "k", "name": "M", "active": True, "session": "S1"}))
+        (self.run_ / "returns").mkdir()
+        (self.run_ / "returns" / "launch-c1.json").write_text("{}")
+        evt = {"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": "u1", "session_id": "SUB",
+               "agent_id": "c1", "tool_input": {"command": "node drive.js"}}
+        run(LOG, self.root, evt)
+        run(LOG, self.root, {**evt, "agent_id": "zz", "tool_use_id": "u2"})            # not launched by this run
+        run(LOG, self.root, {**evt, "agent_id": None, "tool_use_id": "u3"})            # another session's own call
+        self.assertEqual([r["toolUseId"] for r in self.lines()], ["u1"])
+
+    def test_every_run_agent_logs_its_own_calls(self):
+        # one decision_log entry under PostToolUse and one under PostToolUseFailure in each run agent's frontmatter; the run reporter is
+        # started after a run, by the user, and must not write into the log it reads
+        for f in sorted((SCRIPTS.parent.parent.parent / "agents").glob("t2r-*.md")):
+            fm = f.read_text(encoding="utf-8").split("\n---", 1)[0]
+            want = 0 if f.stem == "t2r-run-reporter" else 2
+            self.assertEqual(fm.count('bash "$s" decision_log'), want, f.name)
+            for event in ("PostToolUse", "PostToolUseFailure"):
+                self.assertEqual(f"\n  {event}:\n" in fm, bool(want), f"{f.name} {event}")
+
     def test_a_failed_call_is_marked(self):
         run(LOG, self.root, {"hook_event_name": "PostToolUseFailure", "tool_name": "Bash", "tool_input": {"command": "x"}, "error": "boom"})
         self.assertEqual((self.lines()[0]["failed"], self.lines()[0]["out"]), (True, "boom"))
@@ -80,14 +128,23 @@ class DecisionLog(unittest.TestCase):
         rows = [json.loads(l) for l in self.log.read_text(encoding="utf-8").splitlines()]
         self.assertEqual([r.get("t2r") for r in rows], [["end-run"], ["gate-check"]])
 
+    def test_a_subcommand_named_through_the_t_variable_is_tagged(self):
+        cmds = ('T="bash /s/scripts/hook.sh t2r_tools"; $T gen-enum && $T split-bulk --result r.txt',
+                "T='bash /s/scripts/hook.sh t2r_tools'\n${T} gate-check",
+                'T=other; $T gen-enum')                          # T is not the launcher: nothing to tag
+        for cmd in cmds:
+            run(LOG, self.root, {"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": cmd}})
+        rows = [json.loads(l) for l in self.log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([r.get("t2r") for r in rows], [["gen-enum", "split-bulk"], ["gate-check"], None])
+
     def test_a_session_token_never_reaches_the_log(self):
         tok = "5a37e95c-a905-4c1d-9ccd-7a27db04b09b"
         run(LOG, self.root, {"hook_event_name": "PostToolUse", "tool_name": "mcp__s__listOpenModules", "tool_input": {"sessionToken": tok}})
         run(LOG, self.root, {"hook_event_name": "PostToolUse", "tool_name": "Agent",
-                             "tool_input": {"prompt": f"Dump these units. sessionToken: {tok} and the module key 108d2009-1f6b-497e-a250-df678dbb180f"}})
+                             "tool_input": {"prompt": f"Dump these units. sessionToken: {tok} and the module key f00dfeed-7777-4888-9999-aaaabbbbcccc"}})
         blob = self.log.read_text(encoding="utf-8")
         self.assertNotIn(tok, blob)
-        self.assertIn("108d2009-1f6b-497e-a250-df678dbb180f", blob)      # other keys stay
+        self.assertIn("f00dfeed-7777-4888-9999-aaaabbbbcccc", blob)      # other keys stay
 
     def test_no_run_folder_or_bad_input_writes_nothing_and_never_fails(self):
         other = self.root / "elsewhere"

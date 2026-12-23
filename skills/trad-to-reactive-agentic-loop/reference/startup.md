@@ -19,8 +19,8 @@ steps. Section numbers (§ 0.5, § 3, § 8 ...) are those of `SKILL.md`.
 > [`reference/convert-to-reactive.md`](convert-to-reactive.md).
 
 In this order:
-0. **Agents**, before anything else: the Agent tool lists all eight `t2r-*` agents (or `trad-to-reactive:` forms); else "NOT started:
-   agent <name> is not installed". Never substitute `general-purpose`, `Explore` or any other type.
+0. **Agents**, before anything else: the subagent tool (Agent in Claude Code, `task` in GitHub Copilot CLI) lists all eight `t2r-*` agents (or `trad-to-reactive:` forms); else "NOT started:
+   agent <name> is not installed". Never substitute a built-in or general agent type, or any other type.
 1. **`createSessionToken`** (`clientName`: the skill's name): it waits until the user answers an approval dialog in Service Studio,
    with no sign that the dialog is showing. Just before the call, tell the user in one line to approve it there (it may be behind
    other windows): a notice, not a question. Pass the token on every call and reuse it all run, and reuse one the session already holds without calling `createSessionToken` again (a reconnect needs no new token). If a call says it
@@ -41,13 +41,16 @@ In this order:
    Traditional module first, then the Reactive one.
 2a. **Producer check** (only when step 2b is going to convert **and** `runQuery`, `searchApps` and `openModule` are among the tools;
    else skipped, no message). Before step 3 and before any conversion, so nothing is written to the project and nothing is converted
-   yet. Read the Traditional module's references (`runQuery`), keep the Traditional modules the environment lists (`searchApps`, exact
-   name) that have no Reactive counterpart: those are the producers **that are not converted** (page, "Finding the producers"). None:
+   yet. Read the Traditional module's references (`runQuery`), keep those whose **UI** the module uses (screens, web blocks, themes or
+   images: one read-only apply of the lambda `t2r_tools gen-producer-usage` prints, which marks each reference; a producer that supplies only server
+   actions, entities or structures stays Traditional and is never converted, as in Service Studio's own check), and of those the
+   Traditional modules the environment lists (`searchApps`, exact name) that have no Reactive counterpart: those are the producers
+   **that are not converted** (page, "Finding the producers"). None:
    step 2b. The user's words say who decides, the modules say what: leave the producers ("leave the producers"): step 2b converts with
    stand-ins; include them ("and its producers", "including its dependencies"): convert first; words that
    leave the decisions to the skill ("until it is fully done", "completely", "end to end": finish the named module, deciding what that
-   takes) mean **decide without asking, from the reference probe**: a producer the module takes anything from is converted first, one
-   it takes nothing from is not; a bare request ("convert A", "get it working") means **ask the user** before converting (what converting now
+   takes) mean **decide without asking, from the reference probe**: a producer whose UI the module uses is converted first, one whose UI
+   it does not use is not; a bare request ("convert A", "get it working") means **ask the user** before converting (what converting now
    would leave as stand-ins; convert `<B>` first or not). Say what the modules show as the reason, never the wording. Never infer a
    producer, a chain or a cycle from a module's name or from the words: the references say what a module uses. A producer is found by its exact name, and what a producer itself uses is read from its
    references, never by opening its conversion dialog. Chains go leaf first; for a cycle the manager breaks it at the module that takes
@@ -91,7 +94,7 @@ In this order:
    a live gate answers `omlMerge blocked: probe: the merge gate is wired …` (always, whatever the run's state) and counts nothing. Any other answer, or none: "NOT started: the merge gate is not wired".
    Never probe with a path that could merge. Repeat the probe right before the first real merge, and after anything that may have
    changed the session (backgrounding, a resume, a "continued" notice): if it is not blocked then, the hooks are gone and the run
-   stops with "stopped: the session lost the skill's hooks — start a new Claude Code session in the foreground, invoke the skill and
+   stops with "stopped: the session lost the skill's hooks — start a new agent session in the foreground, invoke the skill and
    type continue" (a listed stop: § 0, "Keep the run in the foreground session"; § 0.5 "What ends a run").
 4b. **Data mode: always `own`, never asked.** The runtime test creates, edits and deletes only the `t2r_test_` records it makes. Only
    when the user's own words ask for something else, no data changes (`readonly`) or no runtime test (`none`), record it:
@@ -107,10 +110,16 @@ In this order:
 6. **The one startup question, sent early.** Its place in the order is right after § 3 item 1 (the first validation read, a few
    minutes into the run), before the enumeration and the bulk dumps: the user who starts a run and steps away answers it before
    leaving, and a compaction cannot lose it. Ask everything only the user can give that the run is likely to need, in this one
-   message, rather than one thing now and another later. Run, in one turn:
-   `t2r_tools missing-refs --run-dir $R` (it reads the validation § 3 item 1 saved), `t2r_tools permissions-check`,
-   and `t2r_tools app-url --module <Reactive name> --traditional-module <Traditional name>`. With no domain typed or saved for the
-   project and no `appBaseUrl` in `~/.claude/t2r-runtime.json`, `app-url` takes the environment Service Studio is connected to (the one
+   message, rather than one thing now and another later.
+   **The tool writes the question:** `t2r_tools missing-refs --run-dir $R` (it reads the validation § 3 item 1 saved), then
+   `t2r_tools startup-question` (`--account-given` when the user already typed a test account in this session). It runs
+   `permissions-check` and `app-url` itself, decides what is missing (below), saves `startup-question.json` and prints `message`. When
+   it says `ask: true`, post that `message` exactly as it is as your **final message**, and end the turn. A message in the middle of a turn may reach the user only as the model's narration, which they cannot answer, so the question is always the last thing in a turn. The run goes on when the answer arrives as the next prompt (the Stop hook lets that turn end); `ask: false`
+   needs no message and the run goes straight on. A question written only in your reasoning is not sent (and the first tester then
+   runs with no account). The apply guard holds every analyst, solver, reviewer and tester launch until `startup-question` has
+   run and, when it asked, until a message of yours carries the `T2R-QUESTION:` line. What the tool reads, for reference:
+   `t2r_tools app-url --module <Reactive name> --traditional-module <Traditional name>`. With no domain typed or saved for the
+   project and no `appBaseUrl` in `~/.t2r/runtime.json`, `app-url` takes the environment Service Studio is connected to (the one
    the run publishes to) from the `environment` of a `searchApps` result of this session and says so (`domainFrom`). It keeps it for this
    run only (`runtime-target.json`, `"source": "environment"`), never as the project's domain, so the user's `appBaseUrl` always wins; when the session has made no
    `searchApps` call yet, make one first (`search`: the Traditional module's name). `askDomain` is true only when there is none.
@@ -124,7 +133,7 @@ In this order:
      reference (for example OutSystems UI, or the Reactive version of a migration module);
    - the **allow rules** (`permissions-check` `ask`: each tool in `missing` written as the settings rule, for the user to add in
      `/permissions`, and each one in `denied` or `asked`, whose deny or ask rule wins over any allow, for the user to remove; without
-     them, Claude Code's own review can refuse a lambda in an unwatched run, § 0.5);
+     them, the agent runtime's own review can refuse a lambda in an unwatched run, § 0.5);
    - the **domain**, only when `askDomain` is true (a host name, never localhost: a Reactive app does not run there; both apps are `https://<domain>/<ModuleName>/`, so it is one question per project
      and every later module and run reuses it);
    - where to test **blocks no screen places**, only when the module looks like a block library already (`getScreenNames` lists no
@@ -137,18 +146,18 @@ In this order:
    [`rules/topics/widget-mapping.md`](rules/topics/widget-mapping.md) → "User info"), and visual differences within the tolerance are
    not fixed ([`ui-fidelity.md`](ui-fidelity.md) → "Tolerance"). Placeholder text in a prompt (`<Traditional app URL>`) is
    no answer. If any is missing, send **one** message whose first line is `T2R-QUESTION:` and that asks for all of them (the account: type it in
-   chat; setting `T2R_TEST_USER` / `T2R_TEST_PASSWORD` needs a restart of Claude Code, which ends this session, so offer it only for a
-   later run), and **carry on in the same turn: never end the turn or wait for the
-   answer** (the Stop hook blocks a turn that ends on it). The survey, analysts, fixes, merge and publish need none of it, so they go
-   on; only the runtime test (§ 8) needs the domain and the account. When the answer arrives (a user message, mid-turn or at the next
-   turn), `app-url … --domain <as typed>` (a URL typed with its scheme, a prompt that is the host alone, or the host in the reply to
+   chat; setting `T2R_TEST_USER` / `T2R_TEST_PASSWORD` needs a restart of the agent, which ends this session, so offer it only for a
+   later run), as the **final message of the turn, and end the turn there** (the Stop hook lets a turn end on the run's one question
+   until it is answered; a message in the middle of a turn may reach the user only as narration, which nobody can answer). When the
+   answer arrives (the next prompt, or a message the user types while you work), `app-url … --domain <as typed>` (a URL typed with its scheme, a prompt that is the host alone, or the host in the reply to
    that question; a host met in passing is refused) and go on from where the run is; ask nothing again. If § 8 is reached with the
    domain still unanswered, the tester is not dispatched: log `runtime: blocked (no domain)`, the run goes on to § 8.5 and the
    report, and § 9 lists runtime testing as not done (the run is not complete).
    An account typed in chat is reused for every pass of this session and never written anywhere: it goes to the tester only as a
    `T2R_TEST_USER=… T2R_TEST_PASSWORD=…` prefix for its `node drive.js` command.
-   While `missing-refs` has an `ask`, the apply guard refuses every analyst, solver, reviewer and tester launch until a message of yours
-   has the `T2R-QUESTION:` line: placeholders the user could replace in a minute otherwise cost whole fix and capture rounds.
+   Until `startup-question` has run (and, when it asked, a message of yours has the `T2R-QUESTION:` line), the apply guard refuses every
+   analyst, solver, reviewer and tester launch: placeholders the user could replace in a minute, or a tester with no account, otherwise
+   cost whole fix and capture rounds.
    **References § 2 could not add** (`addDependency` blocked, or the element not tried) are what `missing-refs` lists here, since a
    stand-in § 2 replaced is gone by now. A stand-in whose element § 2 logged `not found` has no reference to add: `missing-refs` lists it
    under `noEquivalent`, not in the question, its errors stay out of the fix rounds for good (`--resolved` does not bring them back) and § 9 lists it
@@ -171,3 +180,33 @@ In this order:
    The Logic and UI packets carry what waits (`waitingStandIns`, from `missing-refs.json`), so the analysts leave those alone. A Logic
    or UI `error` finding on one anyway is closed `contested: <unit> — waits for <producer> (missing-refs <refs|noEquivalent|waitingForPlan>)`:
    the fix is out of the run's reach, and § 9 already lists it there (§ 5.9 → "Closing an analyst `error` finding").
+
+## What the rest of the run needs from § 1
+
+Read this page again when a run is resumed in a new session; a follow-up in the same session reads nothing again and repeats no
+self-test, probe or token call. What the rest of the run needs from steps 0 to 6:
+
+- **Conversion (steps 2, 2a, 2b).** On Service Studio 11.55.99 or later step 2b converts the Traditional module with
+  `convertToReactive`, unattended, unless the user's words ask to finish a conversion that is already open; before it, step 2a reads the
+  Traditional module's references and may convert a producer that is not converted first ([`reference/convert-producers-first.md`](convert-producers-first.md)).
+  On an earlier Service Studio the user converts it and keeps both modules open. The call and its checks:
+  [`reference/convert-to-reactive.md`](convert-to-reactive.md). Nothing is written to the project until the conversion has
+  completed, and the skill never opens a Reactive module that is not open (except the run's own, to recover lost work, § 0.5,
+  and a module of a producer plan it takes back to bind its stand-ins, [`reference/convert-producers-first.md`](convert-producers-first.md) "Going back").
+- **Run folder (step 3):** `bash "<skill>/scripts/hook.sh" run_control reset-run --module-key <key> --module-name <name>
+  --traditional-name <Traditional name>`: the module's folder is `<project>/t2r-runs/<Traditional name>_<first 8 characters of the Reactive key>/`, the run
+  in its `run/` (the `runFolder` it prints: `$R` for the rest of the run). Change log line 1: module name and key; line 2: `target: as connected in Service Studio (not verified by the skill)`; when a producer plan
+  exists, the third line is its `plan:` line. Never write a hook file (`merges.log`, `last-apply`, `applies/`, `gate-passes.log`,
+  `security-<N>.json`, `security-final.json`, `returns/`, `module.json`, `next-session.md`, `migration/`, `runtime/`,
+  `milestones.jsonl`, the module folder's `state/` and `archive/`, `t2r-runs/current.json`, `session-token`, `project.json`) or a
+  credentials file; `ledger.json` only through `t2r_tools ledger --append` and `add-key`.
+- **Gate (step 4):** `selftest ok`, then the probe merge (`mutatedOmlPath` = `$R/probe-does-not-exist.oml`) before any
+  apply; repeat the probe right before the first real merge and after anything that may have changed the session.
+- **The one startup question (step 6) goes out early, and once.** Right after § 3 item 1 (the first validation read, minutes into the
+  run), before the enumeration and the bulk dumps: `t2r_tools missing-refs`, then `t2r_tools startup-question`, which writes the
+  question from missing-refs, permissions-check, the test accounts and app-url. When it prints `ask: true`, post its `message` as it
+  is, as the final message of the turn, and end the turn (one written in your reasoning or in the middle of a turn is not sent); the
+  run goes on with the answer. The apply guard
+  holds every analyst, solver, reviewer and tester launch until it ran and, when it asked, until the message is sent. After a
+  compaction, `resume-brief` says whether the question went out (`startupQuestion`).
+- Drive the work from what you observe (validation and audits), not an assumed punch list.

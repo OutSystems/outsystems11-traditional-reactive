@@ -8,6 +8,8 @@ from unittest import mock
 from pathlib import Path
 
 from test_run_rules import Project, tool
+import sys as _sys, os as _os; _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))  # noqa: E401,E402
+import t2r_layout  # noqa: E402,F401  (tests/t2r_layout.py: scripts start from their compiled files)
 
 MVC = "define('M.MainFlow.Home.mvc$controller.OnReady.JavaScript1JS', [], function () {\n" \
       "return function ($parameters) {\n    var fix = function () { document.body.classList.add('desktop'); };\n    fix();\n};\n});\n"

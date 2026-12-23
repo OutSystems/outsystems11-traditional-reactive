@@ -37,7 +37,7 @@ Report a violation with `severity: security` and cite the full rule file in `rul
 - Every aggregate and server action reachable from an Anonymous screen is a public endpoint.
 
 ## Injection, scripts, output (only what the conversion or an apply introduced; the same in the Traditional unit is `hardening`)
-- Advanced SQL: client text is never expanded inline (table names, `ORDER BY @param`). Sorting maps the client token through a fixed allow-list. Search text is a bound parameter.
+- Advanced SQL: client text is never expanded inline (table names, `ORDER BY @param`). Sorting maps the client token through a fixed allow-list that accepts both spellings of each column (`Entity.Attribute` from a Reactive header, `{Entity}.[Attribute]`), each with an optional ` DESC`. Search text is a bound parameter.
 - CSP: no inline `<script>`, no `eval`, `Function(...)`, `setTimeout("string")`, no JavaScript built by string concatenation from client data, no Expression with `EscapeContent: No` carrying markup.
 - Redirect and navigation targets after login or impersonation are not taken from client input.
 

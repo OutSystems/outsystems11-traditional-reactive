@@ -21,6 +21,9 @@
                     Best effort: a copy that fails is reported, never blocks
   units.json        the units a saving apply creates with a literal name (CreateServerAction("X"), ...) are added, with
                     "createdByApply": {"X": <n>}, so the gate's audit scope includes them without a new enumeration
+  edit-sessions.json  {module: {"open", "at", "run"}} from every startOmlEditSession (a failed one that says "already started"
+                    counts as open) and endOmlEditSession, on either module: keep_going.py refuses to end the run after the § 9
+                    report while one is open (a merge or a publish never ends a session)
   validation.json   every getValidationMessages result on the run's module before the first saving apply, as {"errors": [...],
                     "warnings": [...]}, each message with its `unit` (from units.json when it exists) and `path`: the shape
                     build-packets and apply-summary read, so the manager never writes it by hand. A later read goes to
@@ -33,7 +36,8 @@ manager's context for the rest of the run:
     "validationSummary": the error and warning counts, each error already shown as one short line (`openErrors`), and the warnings
     that are new (.validation-seen.json);
   - a read-only result longer than INLINE_MAX characters is replaced by a summary: the reads/<k>.txt path, its size, the sections
-    it holds ("### <unit>"), units not found, widget errors; a shorter one is returned whole.
+    it holds ("### <unit>"), units not found, widget errors; a shorter one is returned whole. Its exceptionStackTrace, which repeats
+    the whole message, is cut to a pointer and its first two frames (trimmed_trace).
 The full results stay on disk. T2R_FULL_RESULTS=1 (set by the user) turns the trimming off. Claude Code honours the field (a large
 bulk dump reaches the model as the summary, the existing validation warnings as a count); a host that ignores it shows the original
 result, so nothing breaks either way.
@@ -100,6 +104,7 @@ def stamp():
 # that name is read, and only when it is smaller than SPILL_MAX bytes.
 SPILL = re.compile(r"saved to\s+[\\\"']*((?:[A-Za-z]:)?[^\s\"']*?mcp-[\w.-]*applyModelApiCode-\d+(?:-[A-Za-z0-9]+)?\.txt)")
 SPILL_MAX = 20_000_000
+SPILL_READ = re.compile(r"saved to\s+[\\\"']*((?:[A-Za-z]:)?[^\s\"']*?mcp-[\w.-]*getDataExposure-\d+(?:-[A-Za-z0-9]+)?\.txt)")
 
 
 def result_object(resp):
@@ -172,6 +177,7 @@ def nothing_saved_text(resp):
 
 
 INLINE_MAX = 4000   # characters of a read-only result returned to the model as they are
+TRACE_MAX = 600     # characters of an exceptionStackTrace returned as it is
 
 
 def full_object(resp):
@@ -220,6 +226,20 @@ def trimmed_validation(run, module, msgs):
     return shown, {"errors": len(errors), "openErrors": known, "otherMessages": len(rest), "newSinceLastResult": new[:20],
                    "note": "errors shown before are listed in openErrors, one line each; warnings that were already there are not "
                            "repeated; getValidationMessages lists them all"}
+
+
+def trimmed_trace(trace, message, path):
+    """The exceptionStackTrace shown to the model. Service Studio 11.55.103 returns it beside exceptionMessage, and it starts with the
+    whole message again: a probe's dump came back twice (36 of 37 probe results in one run, 356k of 427k characters of apply results).
+    A long one is cut to its first line (or a pointer to the message it repeats) and its first two frames; the result on disk keeps
+    it whole."""
+    if not isinstance(trace, str) or len(trace) <= TRACE_MAX:
+        return trace
+    t = trace.replace("\r\n", "\n")
+    m = message.replace("\r\n", "\n") if isinstance(message, str) else ""
+    frames = [l.strip() for l in t.split("\n") if l.lstrip().startswith("at ")]
+    first = "[repeats exceptionMessage]" if m and m in t else t.split("\n", 1)[0][:300]
+    return "\n".join([first, *frames[:2], f"[run_log] {len(trace)} characters, {len(frames)} frames; the whole result is saved as {path}"])
 
 
 def read_summary(text, path):
@@ -278,6 +298,8 @@ def save_read(run, evt):
     em = obj.get("exceptionMessage")
     if isinstance(em, str) and len(em) > INLINE_MAX:
         new["exceptionMessage"] = read_summary(em, path)
+    if "exceptionStackTrace" in obj:
+        new["exceptionStackTrace"] = trimmed_trace(obj.get("exceptionStackTrace"), em, path)
     emit(reshape(resp, new), msg)
 
 
@@ -296,6 +318,40 @@ def trim_saving(run, evt, k, context=None):
     if summary is not None:
         new["validationSummary"] = dict(summary, fullResult=str(d / f"{k}.json"))
     emit(reshape(resp, new), context)
+
+
+HOST_UNMERGED_CAP = 20   # Service Studio refuses every apply, a read-only probe too, after this many saving applies without a merge
+UNMERGED_WARN = 15
+
+
+def unmerged_count(run, k):
+    """Saving applies the host counts as unmerged once apply k is in: those after the newest merge that took (merges.log) and after
+    the start of the run module's current edit session (edit-sessions.json startApply). Read-only applies (a throw) are not counted."""
+    merged = 0
+    try:
+        for l in (Path(run) / "merges.log").read_text(encoding="utf-8").splitlines():
+            m = re.search(r"\bapplies=(\d+)\b.*\bmerged=(\w+)", l)
+            if m and m.group(2) != "false":
+                merged = max(merged, int(m.group(1)))
+    except OSError:
+        pass
+    start = max((s.get("startApply") for s in edit_sessions(run).values()
+                 if s.get("run") and s.get("open") and isinstance(s.get("startApply"), int)), default=0)
+    return max(0, k - max(merged, start))
+
+
+def unmerged_note(run, k):
+    """The warning added to a saving apply's result from the UNMERGED_WARN-th unmerged apply on, or None."""
+    n = unmerged_count(run, k)
+    if n < UNMERGED_WARN:
+        return None
+    left = HOST_UNMERGED_CAP - n
+    if left <= 0:
+        return (f"run_log: {n} saving applies since the last merge: Service Studio now refuses every apply, read-only ones too, until "
+                "omlMerge. Merge now: run `t2r_tools gate-check` and do what it lists (reads go through the dumps already on disk).")
+    return (f"run_log: {n} saving applies since the last merge; Service Studio refuses every apply, read-only ones too, after "
+            f"{HOST_UNMERGED_CAP}. {left} left: do the reads you still need before the merge now (dump-refresh of the changed units, "
+            "gen-node-check, leak-check), put the remaining fixes into as few applies as possible, then merge.")
 
 
 def checkpoint(run, evt, k):
@@ -386,6 +442,47 @@ def save_validation(run, evt):
                  "do not write it yourself")
 
 
+def response_text(resp):
+    """The text of a tool result: its own answer, text blocks, a {"content": ...} wrapper, or the file the host saved a large answer
+    to. None when there is none."""
+    v = resp
+    for _ in range(5):
+        if isinstance(v, list):
+            v = "\n".join(b.get("text", "") for b in v if isinstance(b, dict) and isinstance(b.get("text", ""), str))
+        elif isinstance(v, dict) and "content" in v and len(v) <= 3:
+            v = v["content"]
+        else:
+            break
+    if isinstance(v, (dict, list)):
+        return json.dumps(v, ensure_ascii=False)
+    if not isinstance(v, str) or not v.strip():
+        return None
+    m = SPILL_READ.search(v)
+    if m and not v.lstrip().startswith(("{", "[")):
+        try:
+            f = Path(re.sub(r"\\+", r"\\", m.group(1)))
+            if f.is_file() and f.stat().st_size < SPILL_MAX:
+                return f.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+    return v
+
+
+def save_exposure(run, evt):
+    """A getDataExposure result of the run's module, kept as <run>/dataexposure.json: the Security packet points its `dataExposure`
+    field there (t2r_extra.py, security packet), so the analyst reads the newest read, never a file nobody wrote."""
+    text = response_text(evt.get("tool_response"))
+    if text is None:
+        return
+    try:
+        body = json.dumps(json.loads(text), indent=1, ensure_ascii=False)
+    except ValueError:
+        body = json.dumps({"text": text}, ensure_ascii=False)
+    dest = run / "dataexposure.json"
+    dest.write_text(body, encoding="utf-8")
+    emit(context=f"run_log: the data exposure is saved as {dest} (the Security packet reads it there); do not write it yourself")
+
+
 def event_module_name(evt, run=None):
     """The module the event acts on: the run's module name when the call names it by name, key or tabId (run_scope.names_module), so
     the validation baseline and the producer folders are keyed the same way whatever form the manager passed."""
@@ -450,6 +547,64 @@ def without_token(inp):
     return {k: v for k, v in inp.items() if str(k).lower() != "sessiontoken"}
 
 
+SESSIONS = "edit-sessions.json"
+ALREADY_STARTED = re.compile(r"already\s+started", re.I)
+
+
+def edit_sessions(run):
+    """{module: {"open": bool, "at": stamp, "run": bool}} from <run>/edit-sessions.json ({} when missing or unreadable). `module` is the
+    run's module name when the call named it (by name, key or tabId), else the name or tabId the call passed; `run` says which."""
+    try:
+        v = json.loads((Path(run) / SESSIONS).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {k: s for k, s in v.items() if isinstance(s, dict)} if isinstance(v, dict) else {}
+
+
+def open_sessions(run):
+    """The modules edit-sessions.json records with an open edit session (the run's module first)."""
+    s = edit_sessions(run)
+    return sorted((k for k, v in s.items() if v.get("open")), key=lambda k: (not s[k].get("run"), k))
+
+
+def log_edit_session(run, evt, tool):
+    """Record an edit session opened or ended on either module (the Traditional one too: its reads run in an edit session). A start
+    that fails with "already started" means a session is open. Only `endOmlEditSession` ends one: a merge or a publish does not
+    (servicestudio-mcp-oml skill, § 2.1). keep_going.py reads the file: after the report the run may not end with one open.
+    Claude Code sends a failed call as PostToolUseFailure (its text in `error`); Copilot CLI as a PostToolUse whose result failed, so
+    the result's own words decide: `"started": true` or "already started" opens, `"ended": true` closes, anything else changes nothing."""
+    from run_scope import same_module, _read_module
+    resp = evt.get("tool_response")
+    if resp is None:
+        resp = evt.get("error", "")
+    text = resp if isinstance(resp, str) else json.dumps(resp)
+    if tool.endswith("__startOmlEditSession"):
+        if not (re.search(r'\\*"started\\*"\s*:\s*true', text) or ALREADY_STARTED.search(text)):
+            return   # a start refused for another reason opened nothing
+        is_open = True
+    elif re.search(r'\\*"ended\\*"\s*:\s*true', text):
+        is_open = False
+    else:
+        return   # an end that failed ("no session is started") changes nothing we know of
+    own = same_module(evt, _read_module(Path(run)))
+    name = event_module_name(evt, run) or "?"
+    restarted = is_open and re.search(r'\\*"started\\*"\s*:\s*true', text) is not None
+    import file_lock
+    with file_lock.locked(Path(run) / SESSIONS):   # a start on each module at once must not lose either entry
+        sessions = edit_sessions(run)
+        prev = sessions.get(name) if isinstance(sessions.get(name), dict) else {}
+        sessions[name] = {"open": is_open, "at": stamp(), "run": own}
+        if is_open and own:   # the host counts unmerged applies per edit session: unmerged_count starts from here
+            if not restarted and prev.get("open") and isinstance(prev.get("startApply"), int):
+                # "already started": the host's session, and its count of unmerged saves, did not restart
+                sessions[name]["startApply"] = prev["startApply"]
+            else:
+                applies = Path(run) / "applies"
+                sessions[name]["startApply"] = max((int(p.stem) for p in applies.glob("*.json") if p.stem.isdigit()), default=0) \
+                    if applies.is_dir() else 0
+        file_lock.write_json(Path(run) / SESSIONS, sessions)
+
+
 def main():
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import runtime
@@ -463,12 +618,28 @@ def main():
         fail("hook input is not a JSON object")
     tool = str(evt.get("tool_name", ""))
     is_merge, is_apply = tool.endswith("__omlMerge"), tool.endswith("__applyModelApiCode")
+    if tool.endswith("__startOmlEditSession") or tool.endswith("__endOmlEditSession"):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from run_scope import run_scope
+        scope = run_scope(evt)
+        if scope is not None:
+            log_edit_session(scope[0], evt, tool)
+        return
+    if str(evt.get("hook_event_name", "")) == "PostToolUseFailure":
+        return   # only a failed start is read (above); a failed merge or apply saved nothing
     if tool.endswith("__omlPublish"):
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         from run_scope import run_scope, same_module
         scope = run_scope(evt)
         if scope is not None and same_module(evt, scope[1]):   # another module's publish (a producer fix) is not the run's
             log_publish(scope[0], evt)
+        return
+    if tool.endswith("__getDataExposure"):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from run_scope import run_scope, same_module
+        scope = run_scope(evt)
+        if scope is not None and same_module(evt, scope[1]):
+            save_exposure(scope[0], evt)
         return
     if tool.endswith("__getValidationMessages"):
         sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -505,7 +676,8 @@ def main():
         tmp.replace(applies / f"{k}.json")
         (run / "last-apply").write_text(stamp(), encoding="utf-8")
         checkpoint(run, evt, k)
-        trim_saving(run, evt, k, register_created(run, k, inp))
+        notes = [x for x in (register_created(run, k, inp), unmerged_note(run, k)) if x]
+        trim_saving(run, evt, k, "\n".join(notes) or None)
 
 
 if __name__ == "__main__":

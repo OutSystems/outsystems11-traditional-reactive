@@ -10,6 +10,8 @@ import json, os, subprocess, sys, time, unittest
 from pathlib import Path
 
 from test_run_rules import APPLY, GUARD, LOG, SAVED, SKILL_DIR, Project, apply_evt, py, tool
+import sys as _sys, os as _os; _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))  # noqa: E401,E402
+import t2r_layout  # noqa: E402,F401  (tests/t2r_layout.py: scripts start from their compiled files)
 
 MECH = {"tool": "Read", "in": {"file_path": "C:\\s\\reference\\model-api-mechanics.md"}}
 
@@ -84,7 +86,7 @@ class DumpAdditions(Project):
     def test_destinations_and_flow_handlers_in_the_full_reactive_dump(self):
         c, code, _ = tool(self.root, "gen-dump-all", "--run-dir", self.run_, "--print")
         self.assertIn("IDestinationNode", code)
-        self.assertIn('fm.Name + " style=" + ex(fm.Style)', code)   # a Form prints its Style (verified live: "form card")
+        self.assertIn('fm.Name + " style=" + ((fm.Style) == null ? "" : (fm.Style).Text)', code)   # a Form prints its Style (verified live: "form card")
         self.assertIn('o.Add("kind=flow");', code)
         _, part, _ = tool(self.root, "gen-dump-all", "--run-dir", self.run_, "--names", "Item_List", "--print")
         self.assertNotIn("kind=flow", part)  # a changed-units re-dump reads units, not flows
@@ -394,6 +396,26 @@ class HooksAndGates(Project):
         res.write_text(json.dumps({"mutatedOmlPath": "C:/o.oml", "exceptionMessage": "", "validationMessages": self.MSGS[:1]}))
         c, out, err = tool(self.root, "apply-summary", res, "--baseline", self.run_ / "validation.json")
         self.assertEqual(out["newVsBaseline"]["count"], 0, err)
+
+    def post_exposure(self, module, response):
+        e = {"tool_name": "mcp__servicestudio__getDataExposure", "tool_input": {"input": {"eSpaceName": module}}, "tool_response": response}
+        r = subprocess.run([sys.executable, str(LOG)], input=json.dumps(e), capture_output=True, text=True,
+                           env={**os.environ, "CLAUDE_PROJECT_DIR": str(self.root)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def test_the_hook_keeps_the_newest_data_exposure_where_the_security_packet_points(self):
+        # the packet named <run>/dataexposure.json, which nothing wrote: two audits lost a read on it
+        mj = self.run_ / "module.json"
+        mod = json.loads(mj.read_text(encoding="utf-8")) if mj.is_file() else {}
+        mj.write_text(json.dumps({**mod, "name": "S"}), encoding="utf-8")
+        body = {"entities": [{"name": "Customer", "attributes": ["Name", "Email"]}]}
+        self.assertIn("dataexposure.json", self.post_exposure("S", [{"type": "text", "text": json.dumps(body)}]))
+        self.assertEqual(json.loads((self.run_ / "dataexposure.json").read_text(encoding="utf-8")), body)
+        self.post_exposure("OtherModule", {"entities": []})                 # a producer's read is not the run's module
+        self.assertEqual(json.loads((self.run_ / "dataexposure.json").read_text(encoding="utf-8")), body)
+        self.post_exposure("S", "not json at all")
+        self.assertEqual(json.loads((self.run_ / "dataexposure.json").read_text(encoding="utf-8")), {"text": "not json at all"})
 
     def test_build_packets_resolves_units_from_paths_and_refuses_an_unusable_file(self):
         d = self.run_ / "dumps" / "reactive" / "block"
